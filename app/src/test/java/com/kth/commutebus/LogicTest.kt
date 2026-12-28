@@ -100,4 +100,33 @@ class LogicTest {
         // 임시 걷기 5분 + 여유 2분: 08:14는 08:07에 나갔어야 함 → 08:22부터
         assertEquals("08:22", Predictor.upcoming(emptyList(), set, now).first().slot)
     }
+
+    /** 19층(높이 56m)에 있다가 startS초에 내려가기 시작. stops = 중간에 서는 횟수(각 12초). 날씨 변화·잡음 포함. */
+    private fun baro(startS: Int, stops: Int = 0, height: Double = 56.0): List<Baro> {
+        var h = height; var wait = 0; var left = stops; val out = ArrayList<Baro>()
+        for (s in 0..600) {
+            if (s >= startS && h > 0) {
+                if (wait > 0) wait-- else {
+                    h = maxOf(0.0, h - 1.7)
+                    if (left > 0 && h < height * left / (stops + 1)) { left--; wait = 12 }
+                }
+            }
+            val noise = ((s * 37) % 11 - 5) * 0.012 + if (s % 97 == 0) 0.8 else 0.0
+            out += Baro(sec(s), 1005.0 - h / 8.3 + s * 0.0002 + noise)
+        }
+        return out
+    }
+
+    @Test fun elevatorDescentIsFound() {
+        for (stops in listOf(0, 1, 4)) for (lag in listOf(5, 40, 80)) {
+            val t = ElevatorMath.descentStart(baro(300, stops), sec(300 + lag))
+            assertNotNull(t); assertEquals("stops=$stops lag=$lag", 300.0, (t!! - t0) / 1000.0, 5.0)
+        }
+    }
+
+    @Test fun noElevatorNoDescent() {
+        assertNull(ElevatorMath.descentStart(baro(9999), sec(300)))
+        assertNull(ElevatorMath.descentStart(baro(300, height = 9.0), sec(310))) // 3층 계단
+        assertNull(ElevatorMath.descentStart(emptyList(), sec(300)))
+    }
 }

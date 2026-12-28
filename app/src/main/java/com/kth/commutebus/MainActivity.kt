@@ -147,7 +147,7 @@ class MainActivity : AppCompatActivity() {
                 "\n배터리 최적화 예외: " + (if (bat) "OK" else "아님 — 감지가 늦거나 빠질 수 있음") +
                 "\n정류장: " + (if (s.stopLat != null) "%.5f, %.5f · 반경 %dm".format(s.stopLat, s.stopLng, s.radius) else "미설정") +
                 "\n집 와이파이: " + (if (Store.homeWifis(this).isEmpty()) "아직 모름 — 다음 출근 아침에 저절로 익힘" else "익힘") +
-                "\n최근 감지 — 와이파이 끊김 ${t("wifiOff")} · 정류장 진입 ${t("near")} · 이탈 ${t("exit")} · 차량 ${t("veh")}" +
+                "\n최근 감지 — 와이파이 끊김 ${t("wifiOff")} · 엘리베이터 ${t("lift")} · 정류장 진입 ${t("near")} · 이탈 ${t("exit")} · 차량 ${t("veh")}" +
                 Store.getS(this, "svcErr").let { if (it.isEmpty()) "" else "\n아침 측정 오류: $it" } +
                 "\n다음 출발 알림: " + (if (s.alarmOn && s.fav != null) t("nextAlarm") else "꺼짐 (주로 타는 버스를 정하면 켜짐)"),
             14f,
@@ -179,13 +179,13 @@ class MainActivity : AppCompatActivity() {
         val (ld, ldN) = Predictor.alertLead(rides)
         val stN = TrackMath.learnStop(rides, s.stopSetAt)?.n ?: 0
         text(
-            "걷는 시간: ${Math.round(wk)}분 " + (if (wkN == 0) "(임시값 · 아직 못 쟀어요)" else "(측정 ${wkN}회)") +
+            "집 문에서 정류장까지: ${Math.round(wk)}분 " + (if (wkN == 0) "(임시값 · 아직 못 쟀어요)" else "(측정 ${wkN}회)") +
                 "\n출발 알림: 나갈 시각 ${Math.round(ld)}분 전 " + (if (ldN < 3) "(배우는 중 $ldN/3)" else "(알림 뒤 나서기까지 ${ldN}회 기준)") +
                 "\n정류장 위치·반경: ${s.radius}m " + (if (stN < Tracker.LEARN_STOP) "(배우는 중 $stN/${Tracker.LEARN_STOP})" else "(탄 자리 ${stN}번 기준)") +
                 "\n버스 출발 시각: 정류장까지의 위치로 보정",
             14f,
         )
-        text("출근 시간대에만 안내 알림이 떠요. 집 와이파이가 끊기면 나선 것으로 보고, 버스를 탈 때까지만 위치를 재요. 집에서는 와이파이를 켜 두세요.", 12f, color = mut, top = 6)
+        text("출근 시간대에만 안내 알림이 떠요. 집 와이파이가 끊기면 나선 것으로 보고 엘리베이터 시간까지 넣어 계산해요. 버스를 탈 때까지만 위치를 재요. 집에서는 와이파이를 켜 두세요.", 12f, color = mut, top = 6)
 
         // 기록
         section("탑승 기록 (총 ${rides.size}회)")
@@ -254,6 +254,14 @@ class MainActivity : AppCompatActivity() {
                 type = "text/plain"; putExtra(Intent.EXTRA_TEXT, Store.exportAll(this@MainActivity))
             }, "전체 백업"))
         })
+        root.addView(btn("아침 센서 기록 공유 (${MorningLog.days(this)}일치)") {
+            val txt = MorningLog.text(this)
+            if (txt.isEmpty()) { toast("아직 없어요. 버스를 한 번 타면 생겨요"); return@btn }
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, txt)
+            }, "아침 센서 기록"))
+        })
+        text("엘리베이터 기다리는 시간을 맞출 때 써요. 기압·걸음·와이파이 세기만 있고 위치는 없어요.", 12f, color = mut, top = 0)
         root.addView(btn("기록 CSV 공유") {
             val f = SimpleDateFormat("yyyy-MM-dd,HH:mm", Locale.KOREA)
             val hm = SimpleDateFormat("HH:mm", Locale.KOREA)
