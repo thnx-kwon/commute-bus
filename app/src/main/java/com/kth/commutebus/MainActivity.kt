@@ -60,10 +60,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private var latest: Updater.Latest? = null
+    private var updErr: String? = null
+    private var showAdv = false
     private var busy = false
 
     override fun onResume() {
         super.onResume(); render()
+        MorningService.schedule(this); MorningService.start(this)
         // 12시간마다 조용히 새 버전 확인
         val last = Store.getT(this, "updCheck")
         if (System.currentTimeMillis() - last > 12 * 3600_000L) checkUpdate(silent = true)
@@ -118,7 +121,7 @@ class MainActivity : AppCompatActivity() {
             val q = Predictor.plan(rides, s, x, dow); val xm = Predictor.toM(x)
             tableRow(
                 x,
-                if (q.ok) "${Predictor.hm(q.bus)} (${sign(q.med)})" else "—",
+                if (q.ok) Predictor.hm(q.bus) else "—",
                 if (q.ok) "${Predictor.hm(xm + q.p10)}–${Predictor.hm(xm + q.p90)}" else "—",
                 Predictor.hm(q.leave), "${q.n}", hi = x == slot,
             )
@@ -134,8 +137,9 @@ class MainActivity : AppCompatActivity() {
             "권한: " + (if (Tracker.permsOk(this)) "OK" else "부족 (위치 '항상 허용' + 신체 활동 필요)") +
                 "\n배터리 최적화 예외: " + (if (bat) "OK" else "아님 — 감지가 늦거나 빠질 수 있음") +
                 "\n정류장: " + (if (s.stopLat != null) "%.5f, %.5f · 반경 %dm".format(s.stopLat, s.stopLng, s.radius) else "미설정") +
-                "\n집: " + (if (s.homeLat != null) "%.5f, %.5f · 반경 %dm".format(s.homeLat, s.homeLng, s.homeRadius) else "미설정 — 걷는 시간 측정 안 됨") +
-                "\n최근 감지 — 집 나섬 ${t("home")} · 정류장 진입 ${t("near")} · 이탈 ${t("exit")} · 차량 ${t("veh")}" +
+                "\n집 와이파이: " + (if (Store.homeWifis(this).isEmpty()) "아직 모름 — 다음 출근 아침에 저절로 익힘" else "익힘") +
+                "\n최근 감지 — 와이파이 끊김 ${t("wifiOff")} · 정류장 진입 ${t("near")} · 이탈 ${t("exit")} · 차량 ${t("veh")}" +
+                Store.getS(this, "svcErr").let { if (it.isEmpty()) "" else "\n아침 측정 오류: $it" } +
                 "\n다음 출발 알림: " + (if (s.alarmOn && s.fav != null) t("nextAlarm") else "꺼짐 (주로 타는 버스를 정하면 켜짐)"),
             14f,
         )
@@ -152,14 +156,25 @@ class MainActivity : AppCompatActivity() {
         r1.addView(btn("배터리 예외") {
             startActivity(Intent(AndroidSettings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         })
-        root.addView(btn("지금 서 있는 곳을 정류장으로") { setHere(home = false) })
-        root.addView(btn("지금 있는 곳을 집으로 (집 안에서)") { setHere(home = true) })
+        root.addView(btn("지금 서 있는 곳을 정류장으로") { setHere() })
         val ll = edit("위도,경도 직접 입력 (지도 앱에서 복사)", "", InputType.TYPE_CLASS_TEXT)
         root.addView(btn("입력한 좌표로 정류장 설정") {
             val v = ll.text.split(",").mapNotNull { it.trim().toDoubleOrNull() }
             if (v.size != 2) { toast("예: 37.21234, 127.07123"); return@btn }
             Store.saveSettings(this, Store.settings(this).copy(stopLat = v[0], stopLng = v[1])); restart(); render()
         })
+
+        // 앱이 배우는 값
+        section("앱이 알아서 맞추는 값")
+        val (wk, wkN) = Predictor.walkFor(rides, s)
+        val (ld, ldN) = Predictor.alertLead(rides)
+        text(
+            "걷는 시간: ${Math.round(wk)}분 " + (if (wkN == 0) "(임시값 · 아직 못 쟀어요)" else "(측정 ${wkN}회)") +
+                "\n출발 알림: 나갈 시각 ${Math.round(ld)}분 전 " + (if (ldN < 3) "(배우는 중 $ldN/3)" else "(알림 뒤 나서기까지 ${ldN}회 기준)") +
+                "\n버스 출발 시각: 정류장까지의 위치로 보정",
+            14f,
+        )
+        text("출근 시간대에만 안내 알림이 떠요. 집 와이파이가 끊기면 나선 것으로 보고, 버스를 탈 때까지만 위치를 재요. 집에서는 와이파이를 켜 두세요.", 12f, color = mut, top = 6)
 
         // 기록
         section("탑승 기록 (총 ${rides.size}회)")
@@ -179,25 +194,30 @@ class MainActivity : AppCompatActivity() {
 
         // 설정
         section("설정")
-        val eSlots = edit("배차 시각 (쉼표로 구분, 간격이 달라도 됨)", s.slots.joinToString(", "), InputType.TYPE_CLASS_TEXT)
+        val eSlots = edit("배차 시각 (쉼표로 구분, 간격이 달라도 됨)", s.slots.joinToString(", "), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
         root.addView(btn("탑승 기록에서 실제 배차 시각 찾기") { discover() })
-        val eWalk = edit("걷는 시간 기본값 (분) — 측정값 3개가 쌓이면 측정값 사용", "${s.walk}", InputType.TYPE_CLASS_NUMBER)
-        val eHomeR = edit("집 반경 (m, 50~100 권장)", "${s.homeRadius}", InputType.TYPE_CLASS_NUMBER)
-        val eDoor = edit("현관 → 집 반경 벗어나기까지 (분, 엘리베이터 등)", "${s.doorLag}", InputType.TYPE_CLASS_NUMBER)
         text("얼마나 확실하게 탈까요", 14f, true, top = 10)
         val rg = RadioGroup(this)
         listOf(0.1 to "확실하게 — 10번 중 9번 탑승", 0.25 to "보통 — 4번 중 3번", 0.5 to "빠듯하게 — 반반").forEachIndexed { i, (v, l) ->
             rg.addView(RadioButton(this).apply { id = 100 + i; text = l; textSize = 15f; isChecked = s.safe == v; tag = v })
         }
         root.addView(rg)
-        val eAlert = edit("출발 알림: 나갈 시각 몇 분 전", "${s.alertBefore}", InputType.TYPE_CLASS_NUMBER)
-        val eLag = edit("자동 기록 보정 (분, 기록 시각에서 뺌)", "${s.lag}", InputType.TYPE_CLASS_NUMBER)
+        val swAl = switch("출발 알림 받기", s.alarmOn)
+        val advBtn = btn(if (showAdv) "고급 설정 접기" else "고급 설정 (보통은 그대로 두세요)") {}
+        root.addView(advBtn)
+        val advFrom = root.childCount
         val eRad = edit("정류장 반경 (m, 80~150 권장)", "${s.radius}", InputType.TYPE_CLASS_NUMBER)
         val eW1 = edit("자동 기록 시작 시각", s.w1, InputType.TYPE_CLASS_DATETIME)
         val eW2 = edit("자동 기록 끝 시각", s.w2, InputType.TYPE_CLASS_DATETIME)
         val swWd = switch("평일만", s.weekdaysOnly)
         val swVeh = switch("차량 탑승 인식까지 확인 (끄면 반경 이탈만으로 기록)", s.requireVehicle)
-        val swAl = switch("출발 알림 받기", s.alarmOn)
+        val adv = (advFrom until root.childCount).map { root.getChildAt(it) }
+        adv.forEach { it.visibility = if (showAdv) View.VISIBLE else View.GONE }
+        advBtn.setOnClickListener {
+            showAdv = !showAdv
+            adv.forEach { it.visibility = if (showAdv) View.VISIBLE else View.GONE }
+            advBtn.text = if (showAdv) "고급 설정 접기" else "고급 설정 (보통은 그대로 두세요)"
+        }
         root.addView(btn("설정 저장", primary = true) {
             val sl = eSlots.text.split(Regex("[,\\s]+")).filter { it.isNotBlank() }.mapNotNull {
                 runCatching { Predictor.hm(Predictor.toM(it).toDouble()) }.getOrNull()
@@ -207,13 +227,8 @@ class MainActivity : AppCompatActivity() {
             val cur = Store.settings(this)
             Store.saveSettings(this, cur.copy(
                 slots = sl,
-                walk = eWalk.text.toString().toIntOrNull() ?: cur.walk,
                 safe = (rg.findViewById<RadioButton>(rg.checkedRadioButtonId)?.tag as? Double) ?: cur.safe,
-                alertBefore = eAlert.text.toString().toIntOrNull() ?: cur.alertBefore,
-                lag = eLag.text.toString().toIntOrNull() ?: cur.lag,
                 radius = (eRad.text.toString().toIntOrNull() ?: cur.radius).coerceIn(50, 500),
-                homeRadius = (eHomeR.text.toString().toIntOrNull() ?: cur.homeRadius).coerceIn(30, 300),
-                doorLag = (eDoor.text.toString().toIntOrNull() ?: cur.doorLag).coerceIn(0, 15),
                 w1 = okT(eW1.text.toString(), cur.w1), w2 = okT(eW2.text.toString(), cur.w2),
                 weekdaysOnly = swWd.isChecked, requireVehicle = swVeh.isChecked, alarmOn = swAl.isChecked,
                 fav = cur.fav?.takeIf { it in sl },
@@ -225,7 +240,7 @@ class MainActivity : AppCompatActivity() {
         // 백업
         section("백업")
         text("업데이트는 기록·설정이 그대로 이어져요. 앱을 지우거나 폰을 바꿀 때는 전체 백업을 옮기세요.", 13f, color = mut)
-        root.addView(btn("전체 백업 공유 (기록 + 정류장·집 좌표 + 설정)") {
+        root.addView(btn("전체 백업 공유 (기록 + 정류장 좌표 + 설정)") {
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"; putExtra(Intent.EXTRA_TEXT, Store.exportAll(this@MainActivity))
             }, "전체 백업"))
@@ -233,11 +248,12 @@ class MainActivity : AppCompatActivity() {
         root.addView(btn("기록 CSV 공유") {
             val f = SimpleDateFormat("yyyy-MM-dd,HH:mm", Locale.KOREA)
             val hm = SimpleDateFormat("HH:mm", Locale.KOREA)
-            val csv = "date,time,slot,src,walk,left\n" + Store.rides(this).sortedBy { it.ts }
+            val csv = "date,time,slot,src,walk,left,alert\n" + Store.rides(this).sortedBy { it.ts }
                 .joinToString("\n") {
                     "${f.format(Date(it.ts))},${it.slot},${it.src}," +
                         (it.walk?.let { w -> "%.1f".format(w) } ?: "") + "," +
-                        (if (it.left != 0L) hm.format(Date(it.left)) else "")
+                        (if (it.left != 0L) hm.format(Date(it.left)) else "") + "," +
+                        (if (it.alert != 0L) hm.format(Date(it.alert)) else "")
                 }
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"; putExtra(Intent.EXTRA_TEXT, csv)
@@ -249,7 +265,7 @@ class MainActivity : AppCompatActivity() {
             val txt = eImp.text.toString().trim()
             if (txt.startsWith("{")) {
                 runCatching { Store.importAll(this, txt) }
-                    .onSuccess { n -> toast("복원했어요 · 기록 ${n}건 추가, 정류장·집·설정 적용"); sel = null; restart(); Notifier.scheduleNext(this) }
+                    .onSuccess { n -> toast("복원했어요 · 기록 ${n}건 추가, 정류장·설정 적용"); sel = null; restart(); Notifier.scheduleNext(this) }
                     .onFailure { toast("백업을 읽지 못했어요: ${it.message}") }
                 render(); return@btn
             }
@@ -277,16 +293,21 @@ class MainActivity : AppCompatActivity() {
         // 업데이트
         section("앱 업데이트")
         text("지금 버전: build-${BuildConfig.VERSION_CODE}" +
-            (latest?.let { "  ·  최신: build-${it.build}" } ?: ""), 14f)
-        val eTok = edit("GitHub 읽기 전용 토큰 (비공개 저장소일 때)", s.ghToken, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
-        root.addView(btn("토큰 저장 후 업데이트 확인") {
+            (latest?.let { "  ·  최신: build-${it.build}" } ?: "") +
+            (updErr?.let { "\n확인 실패: $it" } ?: ""), 14f)
+        val eTok = edit("GitHub 토큰 (저장소가 비공개일 때만, 공개면 비워 두세요)", s.ghToken, InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
+        root.addView(btn("업데이트 확인") {
             Store.saveSettings(this, Store.settings(this).copy(ghToken = eTok.text.toString().trim()))
             checkUpdate(silent = false)
         })
     }
 
     // ---------- 동작 ----------
-    private fun restart() = Tracker.start(this) { msg -> runOnUiThread { toast(msg); render() } }
+    private fun restart() {
+        Tracker.start(this) { msg -> runOnUiThread { toast(msg); render() } }
+        MorningService.schedule(this)
+        if (Store.settings(this).trackingOn) MorningService.start(this) else MorningService.stop(this)
+    }
 
     private fun askPerms() {
         val list = mutableListOf(
@@ -309,15 +330,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun walkLabel(p: Predictor.Plan) =
-        if (p.walkN >= 3) "걷는 ${Math.round(p.walk)}분 포함 (측정 ${p.walkN}회)"
-        else "걷는 ${Math.round(p.walk)}분 포함 (기본값 · 측정 ${p.walkN}/3)"
+        "걷는 ${Math.round(p.walk)}분 포함 " + if (p.walkN == 0) "(임시값)" else "(측정 ${p.walkN}회)"
 
     /** 수동 기록: 출근 시간대가 아니면 한 번 묻고, 기록 뒤에는 되돌리기 제공. */
     private fun recordNow() {
         val now = System.currentTimeMillis()
         val s = Store.settings(this)
         val doIt = {
-            val r = Store.addRide(this, now, "manual")
+            val m = Tracker.measure(this, s, now)
+            val r = Store.addRide(this, now, "manual", m.left, m.walk, m.alert)
+            if (r != null) Tracker.finish(this)
             if (r == null) toast("20분 안에 이미 기록이 있어요")
             else AlertDialog.Builder(this)
                 .setMessage("${Predictor.hm(Predictor.minOf(r.ts))} · ${r.slot} 버스로 기록했어요")
@@ -343,9 +365,9 @@ class MainActivity : AppCompatActivity() {
                 busy = false
                 Store.putT(this, "updCheck", System.currentTimeMillis())
                 res.onSuccess { l ->
-                    latest = l
+                    latest = l; updErr = null
                     if (!silent) toast(if (l.build > BuildConfig.VERSION_CODE) "새 버전 build-${l.build}이 있어요" else "최신 버전이에요")
-                }.onFailure { if (!silent) toast("업데이트 확인 실패: ${it.message}") }
+                }.onFailure { updErr = it.message; if (!silent) toast("업데이트 확인 실패: ${it.message}") }
                 render()
             }
         }.start()
@@ -368,7 +390,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     @SuppressLint("MissingPermission")
-    private fun setHere(home: Boolean) {
+    private fun setHere() {
         if (!Tracker.has(this, Manifest.permission.ACCESS_FINE_LOCATION)) { askPerms(); return }
         toast("현재 위치 확인 중…")
         LocationServices.getFusedLocationProviderClient(this)
@@ -376,10 +398,8 @@ class MainActivity : AppCompatActivity() {
             .addOnSuccessListener { loc ->
                 if (loc == null) { toast("위치를 받지 못했어요. 위치를 켜고 다시 시도하세요"); return@addOnSuccessListener }
                 val cur = Store.settings(this)
-                Store.saveSettings(this,
-                    if (home) cur.copy(homeLat = loc.latitude, homeLng = loc.longitude)
-                    else cur.copy(stopLat = loc.latitude, stopLng = loc.longitude))
-                toast("${if (home) "집" else "정류장"} 설정 (오차 약 ${loc.accuracy.toInt()}m)"); restart(); render()
+                Store.saveSettings(this, cur.copy(stopLat = loc.latitude, stopLng = loc.longitude))
+                toast("정류장 설정 (오차 약 ${loc.accuracy.toInt()}m)"); restart(); render()
             }
             .addOnFailureListener { toast("위치 오류: ${it.message}") }
     }
@@ -456,10 +476,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun tableRow(vararg c: String, header: Boolean = false, hi: Boolean = false) {
         val r = row()
-        val w = floatArrayOf(1f, 1.5f, 1.7f, 1.1f, 0.6f)
+        val w = floatArrayOf(0.9f, 1.1f, 2f, 1.1f, 0.6f)
         c.forEachIndexed { i, v ->
             r.addView(TextView(this).apply {
-                text = v; textSize = if (header) 12f else 15f
+                text = v; textSize = if (header) 12f else 14f
                 setTextColor(if (header) mut else if (i == 3) red else ink)
                 if (!header && (i == 0 || i == 3)) typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
                 else if (!header) typeface = Typeface.MONOSPACE
