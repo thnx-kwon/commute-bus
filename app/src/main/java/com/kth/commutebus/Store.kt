@@ -11,10 +11,12 @@ import java.util.Calendar
  * left = 집을 나선 시각 (집 와이파이가 끊긴 시각 - 1분), 모르면 0
  * walk = 집 나섬 → 정류장 도착 (분), 모르면 null
  * alert = 그날 출발 알림이 울린 시각, 없으면 0
+ * lat,lng = 버스를 기다린 자리 (정류장 위치·반경 학습용), 모르면 null
  */
 data class Ride(
     val ts: Long, var slot: String, val src: String,
     val left: Long = 0L, val walk: Double? = null, val alert: Long = 0L,
+    val lat: Double? = null, val lng: Double? = null,
 )
 
 data class Settings(
@@ -30,6 +32,7 @@ data class Settings(
     val stopLat: Double? = null,
     val stopLng: Double? = null,
     val radius: Int = 100,
+    val stopSetAt: Long = 0L,      // 정류장을 직접 정한 시각 — 이후 탑승만 위치 학습에 사용
     val alarmOn: Boolean = true,
     val trackingOn: Boolean = false,
     val ghToken: String = "",      // 비공개 저장소 업데이트용 읽기 전용 토큰
@@ -50,6 +53,7 @@ object Store {
     private fun rideOf(o: JSONObject) = Ride(
         o.getLong("ts"), o.getString("slot"), o.optString("src", "manual"),
         o.optLong("left", 0L), if (o.has("walk")) o.getDouble("walk") else null, o.optLong("alert", 0L),
+        optD(o, "lat"), optD(o, "lng"),
     )
 
     fun saveRides(c: Context, list: List<Ride>) {
@@ -59,17 +63,18 @@ object Store {
             if (it.left != 0L) o.put("left", it.left)
             it.walk?.let { w -> o.put("walk", w) }
             if (it.alert != 0L) o.put("alert", it.alert)
+            if (it.lat != null && it.lng != null) o.put("lat", it.lat).put("lng", it.lng)
             arr.put(o)
         }
         prefs(c).edit().putString("rides", arr.toString()).apply()
     }
 
     /** 20분 안에 기존 기록이 있으면 null(중복). */
-    fun addRide(c: Context, ts: Long, src: String, left: Long = 0L, walk: Double? = null, alert: Long = 0L): Ride? {
+    fun addRide(c: Context, ts: Long, src: String, left: Long = 0L, walk: Double? = null, alert: Long = 0L, spot: TrackMath.Spot? = null): Ride? {
         val list = rides(c)
         if (list.any { kotlin.math.abs(it.ts - ts) < 20 * 60_000L }) return null
         val s = settings(c)
-        val r = Ride(ts, Predictor.slotFor(Predictor.minOf(ts), s.slots), src, left, walk, alert)
+        val r = Ride(ts, Predictor.slotFor(Predictor.minOf(ts), s.slots), src, left, walk, alert, spot?.lat, spot?.lng)
         list.add(r)
         saveRides(c, list)
         Notifier.scheduleNext(c)
@@ -108,6 +113,7 @@ object Store {
             fav = if (o.has("fav") && !o.isNull("fav")) o.getString("fav") else null,
             stopLat = optD(o, "stopLat"), stopLng = optD(o, "stopLng"),
             radius = o.optInt("radius", d.radius),
+            stopSetAt = o.optLong("stopSetAt", 0L),
             alarmOn = o.optBoolean("alarmOn", d.alarmOn),
             trackingOn = o.optBoolean("trackingOn", d.trackingOn),
             ghToken = o.optString("ghToken", ""),
@@ -124,7 +130,7 @@ object Store {
             .put("walk", s.walk).put("safe", s.safe)
             .put("w1", s.w1).put("w2", s.w2)
             .put("weekdaysOnly", s.weekdaysOnly).put("requireVehicle", s.requireVehicle)
-            .put("radius", s.radius)
+            .put("radius", s.radius).put("stopSetAt", s.stopSetAt)
             .put("alarmOn", s.alarmOn)
             .put("trackingOn", s.trackingOn)
             .put("ghToken", s.ghToken)

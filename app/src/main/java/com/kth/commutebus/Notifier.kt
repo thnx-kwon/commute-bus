@@ -36,7 +36,7 @@ object Notifier {
             c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
         val n = NotificationCompat.Builder(c, ch)
-            .setSmallIcon(R.drawable.ic_bus)
+            .setSmallIcon(R.drawable.ic_stat_bus)
             .setContentTitle(title).setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open).setAutoCancel(true)
@@ -63,7 +63,7 @@ object Notifier {
         }
         val open = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(c, CH_MORNING)
-            .setSmallIcon(R.drawable.ic_bus).setContentTitle(title).setContentText(text.replace("\n", " · "))
+            .setSmallIcon(R.drawable.ic_stat_bus).setContentTitle(title).setContentText(text.replace("\n", " · "))
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_LOW)
