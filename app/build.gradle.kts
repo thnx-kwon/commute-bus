@@ -3,6 +3,10 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// CI에서는 GITHUB_RUN_NUMBER가 빌드 번호 = 앱 버전 (인앱 업데이트 비교용)
+val buildNo = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
+val ksPass: String? = System.getenv("KEYSTORE_PASSWORD")
+
 android {
     namespace = "com.kth.commutebus"
     compileSdk = 34
@@ -11,10 +15,22 @@ android {
         applicationId = "com.kth.commutebus"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = buildNo
+        versionName = "build-$buildNo"
+    }
+    buildFeatures { buildConfig = true }
+
+    // 항상 같은 키로 서명해야 업데이트 설치가 됨 (키 파일 + 비밀번호는 GitHub Secret)
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("release.keystore")
+            storePassword = ksPass
+            keyAlias = "commutebus"
+            keyPassword = ksPass
+        }
     }
     buildTypes {
+        debug { if (ksPass != null) signingConfig = signingConfigs.getByName("fixed") }
         release { isMinifyEnabled = false }
     }
     compileOptions {

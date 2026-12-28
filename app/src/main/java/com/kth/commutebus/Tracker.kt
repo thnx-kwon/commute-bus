@@ -27,6 +27,7 @@ import kotlin.math.abs
  *  - 차량 탑승 인식 IN_VEHICLE 진입(veh)
  *  출근 시간대에 exit 와 veh 가 10분 안에 함께 일어나면 탑승으로 기록.
  *  기록 시각 = 둘 중 이른 쪽 - 보정(분). (설정에서 차량 인식 없이 이탈만으로 기록도 가능)
+ *  집 지오펜스 이탈 → 정류장 진입으로 걷는 시간도 함께 기록.
  */
 object Tracker {
     private const val WINDOW = 10 * 60_000L
@@ -53,20 +54,30 @@ object Tracker {
         if (s.stopLat == null || s.stopLng == null) { done("정류장 위치를 먼저 정하세요"); return }
         if (!permsOk(c)) { done("권한이 부족해요 (위치 '항상 허용', 신체 활동)"); return }
 
-        val fence = Geofence.Builder()
-            .setRequestId("stop")
-            .setCircularRegion(s.stopLat, s.stopLng, s.radius.toFloat())
-            .setExpirationDuration(Geofence.NEVER_EXPIRE)
-            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
-            .build()
+        val fences = mutableListOf(
+            Geofence.Builder()
+                .setRequestId("stop")
+                .setCircularRegion(s.stopLat, s.stopLng, s.radius.toFloat())
+                .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
+                .build(),
+        )
+        if (s.homeLat != null && s.homeLng != null) {
+            fences += Geofence.Builder()
+                .setRequestId("home")
+                .setCircularRegion(s.homeLat, s.homeLng, s.homeRadius.toFloat())
+                .setExpirationDuration(Geofence.NEVER_EXPIRE)
+                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_EXIT)
+                .build()
+        }
         val req = GeofencingRequest.Builder()
             .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
-            .addGeofence(fence).build()
+            .addGeofences(fences).build()
         val gpi = pi(c, GeofenceReceiver::class.java, 1)
         val gc = LocationServices.getGeofencingClient(c)
         gc.removeGeofences(gpi).addOnCompleteListener {
             gc.addGeofences(req, gpi)
-                .addOnSuccessListener { done("자동 기록 켜짐 · 정류장 반경 ${s.radius}m") }
+                .addOnSuccessListener { done("자동 기록 켜짐 · 정류장 ${s.radius}m" + if (fences.size > 1) " · 집 ${s.homeRadius}m" else " · 집 미설정") }
                 .addOnFailureListener { e -> done("지오펜스 등록 실패: ${e.message} (위치·Google 위치 정확도 켜기)") }
         }
 
@@ -117,11 +128,20 @@ object Tracker {
         }
         val base = if (vehOk) minOf(exit, veh) else exit
         val ts = base - s.lag * 60_000L
+        // 걷는 시간: 집 반경 이탈(- 집 안 이동 보정) → 정류장 반경 진입. 40분 넘으면 다른 일로 봄
+        val homeExit = Store.getT(c, "home")
+        var left = 0L
+        var walk: Double? = null
+        if (homeExit != 0L && homeExit < near && near - homeExit < 40 * 60_000L) {
+            left = homeExit - s.doorLag * 60_000L
+            walk = (near - left) / 60_000.0
+        }
         Store.putT(c, "exit", 0); Store.putT(c, "veh", 0); Store.putT(c, "near", 0)
-        val r = Store.addRide(c, ts, "auto") ?: return
+        val r = Store.addRide(c, ts, "auto", left, walk) ?: return
         val d = Predictor.minOf(r.ts) - Predictor.toM(r.slot)
+        val w = walk?.let { " · 걸은 시간 ${"%.0f".format(it)}분" } ?: ""
         Notifier.info(c, "탑승 기록 ${Predictor.hm(Predictor.minOf(r.ts))}",
-            "${r.slot} 버스 (${if (d >= 0) "+" else ""}${d.toInt()}분) · 틀렸으면 앱에서 고치세요")
+            "${r.slot} 버스 (${if (d >= 0) "+" else ""}${d.toInt()}분)$w · 틀렸으면 앱에서 고치세요")
     }
 }
 
@@ -130,7 +150,11 @@ class GeofenceReceiver : BroadcastReceiver() {
         val e = GeofencingEvent.fromIntent(i) ?: return
         if (e.hasError()) return
         val t = e.triggeringLocation?.time ?: System.currentTimeMillis()
-        when (e.geofenceTransition) {
+        val ids = e.triggeringGeofences?.map { it.requestId } ?: emptyList()
+        if ("home" in ids && e.geofenceTransition == Geofence.GEOFENCE_TRANSITION_EXIT) {
+            if (Tracker.inWindow(Store.settings(c), t)) Store.putT(c, "home", t)
+        }
+        if ("stop" in ids) when (e.geofenceTransition) {
             Geofence.GEOFENCE_TRANSITION_ENTER -> Store.putT(c, "near", t)
             Geofence.GEOFENCE_TRANSITION_EXIT -> { Store.putT(c, "exit", t); Tracker.evaluate(c) }
         }

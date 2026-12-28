@@ -11,6 +11,7 @@ import kotlin.math.roundToInt
  *     같은 요일 기록이 4개 이상이면 그 요일 것만 쓴다.
  *  2) 예상 도착 = 예정 + 지연의 중앙값
  *  3) 집 출발 = 예정 + 지연의 하위 분위수(확실도) - 걷는 시간
+ *     걷는 시간은 집 반경 이탈 → 정류장 반경 진입을 매일 재서, 측정값의 75% 분위수를 씀.
  *     하위 10%를 쓰면 "버스가 평소보다 일찍 오는 날"까지 대비 → 10번 중 9번은 탄다.
  *  기록이 3개 미만이면 예정 시각 - 걷는 시간 - 2분.
  */
@@ -49,10 +50,10 @@ object Predictor {
 
     /**
      * 시간표를 모를 때: 탑승 기록(시각만)을 모아 실제 배차를 추정.
-     * 하루 중 시각으로 정렬해서 5분 넘게 비는 곳에서 끊고,
-     * 3번 이상 탄 묶음마다 중앙값을 배차 시각으로 본다.
+     * 하루 중 시각으로 정렬해서 3분 넘게 비는 곳에서 끊고,
+     * 2번 이상 탄 묶음마다 중앙값을 배차 시각으로 본다.
      */
-    fun discoverSlots(rides: List<Ride>, gap: Double = 5.0, minCount: Int = 3): List<String> {
+    fun discoverSlots(rides: List<Ride>, gap: Double = 3.0, minCount: Int = 2): List<String> {
         val ms = rides.map { minOf(it.ts) }.sorted()
         if (ms.isEmpty()) return emptyList()
         val groups = mutableListOf(mutableListOf(ms[0]))
@@ -72,7 +73,15 @@ object Predictor {
         val slot: String, val n: Int, val basis: String, val ok: Boolean,
         val bus: Double, val leave: Double,
         val p10: Double, val med: Double, val p90: Double, val delays: List<Double>,
+        val walk: Double = 0.0, val walkN: Int = 0,
     )
+
+    /** 걷는 시간: 측정값이 3개 이상이면 최근 20개의 75% 분위수(빠듯하게면 중앙값), 아니면 설정값. */
+    fun walkFor(rides: List<Ride>, s: Settings): Pair<Double, Int> {
+        val w = rides.filter { it.walk != null }.sortedByDescending { it.ts }.take(20).map { it.walk!! }
+        if (w.size < 3) return s.walk.toDouble() to w.size
+        return quantile(w, if (s.safe >= 0.5) 0.5 else 0.75) to w.size
+    }
 
     private val DAYS = arrayOf("", "일", "월", "화", "수", "목", "금", "토")
 
@@ -83,15 +92,17 @@ object Predictor {
         val use = if (same.size >= 4) same else all
         val dl = use.map { minOf(it.ts) - sm }
         val basis = if (same.size >= 4) "${DAYS[dow]}요일" else "전체"
+        val (walk, walkN) = walkFor(rides, s)
         if (all.size < 3) {
-            return Plan(slot, all.size, basis, false, sm, sm - s.walk - 2, 0.0, 0.0, 0.0, dl)
+            return Plan(slot, all.size, basis, false, sm, sm - walk - 2, 0.0, 0.0, 0.0, dl, walk, walkN)
         }
         val med = quantile(dl, 0.5)
         return Plan(
             slot, all.size, basis, true,
             bus = sm + med,
-            leave = sm + quantile(dl, s.safe) - s.walk,
+            leave = sm + quantile(dl, s.safe) - walk,
             p10 = quantile(dl, 0.1), med = med, p90 = quantile(dl, 0.9), delays = dl,
+            walk = walk, walkN = walkN,
         )
     }
 

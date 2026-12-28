@@ -38,3 +38,8 @@
 ## GitHub에서 빌드
 main 브랜치에 올리면 GitHub Actions가 APK를 빌드해서 Releases에 올림.
 폰에서 저장소의 Releases → 최신 빌드 → app-debug.apk 내려받아 설치.
+
+## 서명 키
+업데이트 설치가 되려면 모든 빌드가 같은 키로 서명돼야 함.
+키 파일은 app/release.keystore, 비밀번호는 GitHub Secret `KEYSTORE_PASSWORD`.
+Secret이 없으면 빌드만 하고 Releases에는 올리지 않음.
