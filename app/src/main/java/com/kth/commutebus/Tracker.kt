@@ -27,11 +27,11 @@ import kotlin.math.abs
  *  - 차량 탑승 인식 IN_VEHICLE 진입(veh)
  *  출근 시간대에 exit 와 veh 가 10분 안에 함께 일어나면 탑승으로 기록.
  *  기록 시각 = 정류장 앞에 마지막으로 있던 시각(MorningService가 모은 위치), 없으면 둘 중 이른 쪽.
- *  걷는 시간 = 집 와이파이 끊김(-1분) → 정류장 도착.
+ *  걷는 시간 = 엘리베이터 출발(없으면 집 와이파이 끊김) - 2분 → 정류장 도착.
  */
 object Tracker {
     private const val WINDOW = 10 * 60_000L
-    private const val DOOR = 60_000L          // 현관문 → 와이파이가 끊기기까지
+    private const val DOOR = 120_000L         // 현관문 → 엘리베이터 출발(기다림 포함) 여유. 아침 기록이 쌓이면 조정
     private const val MAX_WALK = 25 * 60_000L // 이보다 길면 바로 버스 타러 간 게 아님
 
     fun has(c: Context, p: String) =
@@ -112,14 +112,32 @@ object Tracker {
         if (off == 0L || arrive <= off || arrive > ts || arrive - off > MAX_WALK || !Store.sameDay(off, ts)) {
             return Measured(0L, null, 0L)
         }
-        val left = off - DOOR
+        // 엘리베이터가 내려가기 시작한 시각이 있으면 그걸로 (와이파이는 내려가는 도중에 늦게 끊김)
+        val lift = ElevatorMath.descentStart(MorningLog.baro, off)?.takeIf { it < arrive }
+        Store.putT(c, "lift", lift ?: 0L)
+        MorningLog.save(c, off, lift, arrive, ts)
+        val left = minOf(lift ?: off, off) - DOOR
         val al = Store.getT(c, "alertAt")
         return Measured(left, (arrive - left) / 60_000.0, if (al != 0L && Store.sameDay(al, ts)) al else 0L)
     }
 
     /** 탑승이 기록된 뒤 정리: 측정 서비스 끄고 오늘 위치 지움. */
     fun finish(c: Context) {
-        MorningService.stop(c); Track.clear()
+        MorningService.stop(c); Track.clear(); MorningLog.clear()
+    }
+
+    const val LEARN_STOP = 3
+
+    /** 탄 자리가 3번 이상 모이면 정류장 위치·반경을 실제에 맞춤 (10m 넘게 다를 때만). */
+    private fun applyLearnedStop(c: Context) {
+        val s = Store.settings(c)
+        val lat = s.stopLat ?: return
+        val lng = s.stopLng ?: return
+        val l = TrackMath.learnStop(Store.rides(c), s.stopSetAt) ?: return
+        if (l.n < LEARN_STOP) return
+        if (TrackMath.meters(l.lat, l.lng, lat, lng) < 10 && l.radius == s.radius) return
+        Store.saveSettings(c, s.copy(stopLat = l.lat, stopLng = l.lng, radius = l.radius))
+        start(c)
     }
 
     const val LEARN_STOP = 3

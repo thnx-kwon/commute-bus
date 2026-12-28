@@ -9,6 +9,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.location.Location
 import android.net.ConnectivityManager
 import android.net.Network
@@ -32,7 +36,8 @@ import java.util.Calendar
 
 /**
  * 출근 시간대에만 켜지는 측정 서비스 (탑승이 기록되면 바로 꺼짐).
- *  - 집 와이파이가 끊기는 순간 = 집을 나선 시각
+ *  - 집 와이파이가 끊기면 집을 나선 것으로 봄
+ *  - 기압으로 엘리베이터가 내려가기 시작한 순간을 찾아 나선 시각을 더 정확히 잡음
  *  - 그때부터 탑승까지만 위치를 5초 간격으로 받아 정류장 도착·버스 출발 시각을 정확히 잼
  *  - 켜져 있는 동안 '몇 시에 나가면 어느 버스' 안내를 알림으로 보여 줌
  */
@@ -58,18 +63,32 @@ class MorningService : Service() {
         override fun onLocationResult(r: LocationResult) { r.locations.forEach { onFix(it) } }
     }
 
+    private val sensors = object : SensorEventListener {
+        override fun onSensorChanged(e: SensorEvent) {
+            val t = System.currentTimeMillis() - (SystemClock.elapsedRealtimeNanos() - e.timestamp) / 1_000_000L
+            if (e.sensor.type == Sensor.TYPE_PRESSURE) MorningLog.addBaro(Baro(t, e.values[0].toDouble()))
+            else MorningLog.addStep(t)
+        }
+        override fun onAccuracyChanged(s: Sensor?, a: Int) {}
+    }
+
     override fun onBind(i: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         if (!goForeground()) { stopSelf(); return }
-        Track.clear()
+        Track.clear(); MorningLog.clear()
         val now = System.currentTimeMillis()
-        for (k in listOf("wifiOff", "near", "exit", "veh")) {
+        for (k in listOf("wifiOff", "near", "exit", "veh", "lift")) {
             if (!Store.sameDay(Store.getT(this, k), now)) Store.putT(this, k, 0)
         }
         ContextCompat.registerReceiver(this, screen, IntentFilter(Intent.ACTION_SCREEN_ON), ContextCompat.RECEIVER_NOT_EXPORTED)
         watchWifi()
+        // 기압 1초 간격, 걸음. 30초씩 모아 받아서 배터리를 아낌
+        val sm = getSystemService(SensorManager::class.java)
+        for (type in listOf(Sensor.TYPE_PRESSURE, Sensor.TYPE_STEP_DETECTOR)) {
+            sm.getDefaultSensor(type)?.let { s -> runCatching { sm.registerListener(sensors, s, 1_000_000, 30_000_000, ui) } }
+        }
         // 걷는 도중에 다시 켜진 경우 이어서 측정
         val from = maxOf(Store.getT(this, "wifiOff"), Store.getT(this, "near"))
         if (from != 0L && now - from < GPS_MAX) startGps()
@@ -93,6 +112,7 @@ class MorningService : Service() {
     override fun onDestroy() {
         ui.removeCallbacksAndMessages(null)
         runCatching { unregisterReceiver(screen) }
+        getSystemService(SensorManager::class.java).unregisterListener(sensors)
         wifiCb?.let { cb -> runCatching { getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(cb) } }
         stopGps()
         super.onDestroy()
@@ -119,6 +139,9 @@ class MorningService : Service() {
 
     @Suppress("DEPRECATION")
     private fun wifiUp(n: Network, c: NetworkCapabilities) {
+        if (c.signalStrength != NetworkCapabilities.SIGNAL_STRENGTH_UNSPECIFIED) {
+            MorningLog.addRssi(System.currentTimeMillis(), c.signalStrength)
+        }
         if (n in ssids) return // 신호 세기만 바뀐 것
         val info = (c.transportInfo as? WifiInfo)
             ?: applicationContext.getSystemService(WifiManager::class.java).connectionInfo
