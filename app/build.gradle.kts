@@ -5,7 +5,7 @@ plugins {
 
 // CI에서는 GITHUB_RUN_NUMBER가 빌드 번호 = 앱 버전 (인앱 업데이트 비교용)
 val buildNo = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInt()
-val ksPass: String? = System.getenv("KEYSTORE_PASSWORD")
+val ksPass: String? = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() }
 
 android {
     namespace = "com.kth.commutebus"
