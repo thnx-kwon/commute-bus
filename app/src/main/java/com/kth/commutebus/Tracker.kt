@@ -122,6 +122,20 @@ object Tracker {
         MorningService.stop(c); Track.clear()
     }
 
+    const val LEARN_STOP = 3
+
+    /** 탄 자리가 3번 이상 모이면 정류장 위치·반경을 실제에 맞춤 (10m 넘게 다를 때만). */
+    private fun applyLearnedStop(c: Context) {
+        val s = Store.settings(c)
+        val lat = s.stopLat ?: return
+        val lng = s.stopLng ?: return
+        val l = TrackMath.learnStop(Store.rides(c), s.stopSetAt) ?: return
+        if (l.n < LEARN_STOP) return
+        if (TrackMath.meters(l.lat, l.lng, lat, lng) < 10 && l.radius == s.radius) return
+        Store.saveSettings(c, s.copy(stopLat = l.lat, stopLng = l.lng, radius = l.radius))
+        start(c)
+    }
+
     /** 조건이 갖춰지면 탑승 기록. 리시버들이 이벤트마다 호출. */
     fun evaluate(c: Context) {
         val s = Store.settings(c)
@@ -145,8 +159,9 @@ object Tracker {
         val ts = track?.depart ?: if (vehOk) minOf(exit, veh) else exit
         val m = measure(c, s, ts)
         Store.putT(c, "exit", 0); Store.putT(c, "veh", 0); Store.putT(c, "near", 0)
-        val r = Store.addRide(c, ts, "auto", m.left, m.walk, m.alert) ?: return
+        val r = Store.addRide(c, ts, "auto", m.left, m.walk, m.alert, track?.spot) ?: return
         finish(c)
+        applyLearnedStop(c)
         val walk = m.walk
         val d = Predictor.minOf(r.ts) - Predictor.toM(r.slot)
         val w = walk?.let { " · 걸은 시간 ${"%.0f".format(it)}분" } ?: ""
