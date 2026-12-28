@@ -89,7 +89,10 @@ object Store {
 
     fun settings(c: Context): Settings {
         val raw = prefs(c).getString("settings", null) ?: return Settings()
-        val o = JSONObject(raw)
+        return parseSettings(JSONObject(raw))
+    }
+
+    private fun parseSettings(o: JSONObject): Settings {
         val d = Settings()
         val sl = o.optJSONArray("slots")
         return Settings(
@@ -115,6 +118,10 @@ object Store {
     }
 
     fun saveSettings(c: Context, s: Settings) {
+        prefs(c).edit().putString("settings", settingsJson(s).toString()).apply()
+    }
+
+    private fun settingsJson(s: Settings): JSONObject {
         val o = JSONObject()
             .put("slots", JSONArray(s.slots))
             .put("walk", s.walk).put("safe", s.safe).put("lag", s.lag)
@@ -129,7 +136,40 @@ object Store {
         s.stopLng?.let { o.put("stopLng", it) }
         s.homeLat?.let { o.put("homeLat", it) }
         s.homeLng?.let { o.put("homeLng", it) }
-        prefs(c).edit().putString("settings", o.toString()).apply()
+        return o
+    }
+
+    /** 전체 백업: 설정(정류장·집 좌표, 배차 등) + 탑승 기록. 토큰은 빼고 내보냄. */
+    fun exportAll(c: Context): String {
+        val st = settingsJson(settings(c)).apply { remove("ghToken") }
+        return JSONObject()
+            .put("app", "commute-bus").put("v", 1)
+            .put("settings", st)
+            .put("rides", JSONArray(prefs(c).getString("rides", "[]")))
+            .toString()
+    }
+
+    /** 전체 백업 복원: 설정은 백업 것으로 바꾸고(토큰은 지금 것 유지), 기록은 합침. 합친 기록 수를 돌려줌. */
+    fun importAll(c: Context, text: String): Int {
+        val o = JSONObject(text.trim())
+        require(o.optString("app") == "commute-bus") { "출근버스 백업이 아니에요" }
+        val cur = settings(c)
+        val st = parseSettings(o.getJSONObject("settings")).copy(ghToken = cur.ghToken)
+        saveSettings(c, st)
+        val list = rides(c)
+        val arr = o.getJSONArray("rides")
+        var n = 0
+        for (i in 0 until arr.length()) {
+            val r = arr.getJSONObject(i)
+            val ts = r.getLong("ts")
+            if (list.any { kotlin.math.abs(it.ts - ts) < 20 * 60_000L }) continue
+            list += Ride(ts, r.getString("slot"), r.optString("src", "manual"),
+                r.optLong("left", 0L), if (r.has("walk")) r.getDouble("walk") else null)
+            n++
+        }
+        saveRides(c, list)
+        reassign(c, st.slots)
+        return n
     }
 
     // 감지 상태 (집 이탈, 정류장 진입/이탈, 차량 탑승 시각)

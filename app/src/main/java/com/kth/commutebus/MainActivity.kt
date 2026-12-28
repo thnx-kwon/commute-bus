@@ -224,6 +224,12 @@ class MainActivity : AppCompatActivity() {
 
         // 백업
         section("백업")
+        text("업데이트는 기록·설정이 그대로 이어져요. 앱을 지우거나 폰을 바꿀 때는 전체 백업을 옮기세요.", 13f, color = mut)
+        root.addView(btn("전체 백업 공유 (기록 + 정류장·집 좌표 + 설정)") {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"; putExtra(Intent.EXTRA_TEXT, Store.exportAll(this@MainActivity))
+            }, "전체 백업"))
+        })
         root.addView(btn("기록 CSV 공유") {
             val f = SimpleDateFormat("yyyy-MM-dd,HH:mm", Locale.KOREA)
             val hm = SimpleDateFormat("HH:mm", Locale.KOREA)
@@ -237,9 +243,16 @@ class MainActivity : AppCompatActivity() {
                 type = "text/plain"; putExtra(Intent.EXTRA_TEXT, csv)
             }, "기록 내보내기"))
         })
-        val eImp = edit("붙여넣기: 2026-11-16,07:18 (한 줄에 하나)", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+        val eImp = edit("붙여넣기: 전체 백업 또는 CSV (2026-11-16,07:18 한 줄에 하나)", "", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE)
         eImp.minLines = 3
-        root.addView(btn("붙여넣은 기록 가져오기") {
+        root.addView(btn("붙여넣은 백업·기록 가져오기") {
+            val txt = eImp.text.toString().trim()
+            if (txt.startsWith("{")) {
+                runCatching { Store.importAll(this, txt) }
+                    .onSuccess { n -> toast("복원했어요 · 기록 ${n}건 추가, 정류장·집·설정 적용"); sel = null; restart(); Notifier.scheduleNext(this) }
+                    .onFailure { toast("백업을 읽지 못했어요: ${it.message}") }
+                render(); return@btn
+            }
             var n = 0
             eImp.text.lines().forEach { l ->
                 val m = Regex("""(\d{4})-(\d{1,2})-(\d{1,2})[,\t ]+(\d{1,2}):(\d{2})""").find(l) ?: return@forEach
