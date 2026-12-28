@@ -173,7 +173,7 @@ class MorningService : Service() {
         val t = now - (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000L
         val d = FloatArray(1)
         Location.distanceBetween(l.latitude, l.longitude, lat, lng, d)
-        Track.add(Fix(t, d[0].toDouble(), if (l.hasSpeed()) l.speed.toDouble() else 0.0, if (l.hasAccuracy()) l.accuracy.toDouble() else 999.0))
+        Track.add(Fix(t, d[0].toDouble(), if (l.hasSpeed()) l.speed.toDouble() else 0.0, if (l.hasAccuracy()) l.accuracy.toDouble() else 999.0, l.latitude, l.longitude))
         val b = TrackMath.boarding(Track.fixes, s.radius.toDouble()) ?: return
         Store.putT(this, "near", b.arrive); Store.putT(this, "exit", b.exit); Store.putT(this, "veh", b.fast)
         Tracker.evaluate(this)

@@ -8,42 +8,51 @@ class LogicTest {
     private val t0 = Calendar.getInstance().apply { set(2026, 11, 29, 8, 0, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
     private fun sec(s: Int) = t0 + s * 1000L
 
-    /** 300m 밖에서 걸어와(1.25m/s) stopErr 만큼 어긋난 좌표 앞에서 waitS초 기다린 뒤 버스로 출발. 신호 대기 lightS초. */
-    private fun trip(waitS: Int, lightS: Int = 0, stopErr: Double = 0.0, bus: Boolean = true): List<Fix> {
+    private val lat0 = 37.2; private val lng0 = 127.0
+    /** 진짜 정류장은 x=0. 저장된 좌표는 길을 따라 along, 옆으로 side 만큼 어긋남. */
+    private fun fix(s: Int, x: Double, v: Double, along: Double, side: Double) = Fix(
+        sec(s), Math.hypot(x - along, side), v, 12.0,
+        lat0 + (x + (s * 7 % 9) - 4) / 111_195.0, lng0, // 위치 흔들림 ±4m
+    )
+
+    /** 300m 밖에서 걸어와(1.25m/s) 기다린 뒤 버스로 출발. 40m 앞 신호에서 lightS초 정차. */
+    private fun trip(waitS: Int, lightS: Int = 0, along: Double = 0.0, side: Double = 0.0, bus: Boolean = true): List<Fix> {
         val out = ArrayList<Fix>()
-        var x = 300.0; var v: Double; var s = 0; val walkEnd = 240; val dep = walkEnd + waitS
+        var x = 300.0; var v: Double; var s = 0; val dep = 240 + waitS
         var light = lightS; var speed = 0.0
         while (s < dep + lightS + 180) {
-            if (s < walkEnd) { v = 1.25; x -= v }
+            if (s < 240) { v = 1.25; x -= v }
             else if (s < dep) v = 0.0
-            else if (!bus) { v = 1.3; x += v }
+            else if (!bus) { v = 1.3; x -= v }
             else {
-                if (x > 60 && light > 0) { speed = 0.0; light-- } else speed = minOf(speed + 0.8, 11.0)
-                v = speed; x += v
+                if (x < -40 && light > 0) { speed = 0.0; light-- } else speed = minOf(speed + 0.8, 11.0)
+                v = speed; x -= v
             }
-            if (s % 5 == 0) out += Fix(sec(s), Math.abs(x) + stopErr, v, 12.0)
+            if (s % 5 == 0) out += fix(s, x, v, along, side)
             s++
         }
         return out
     }
 
-    @Test fun boardingTimes() {
-        for (wait in listOf(30, 180, 600)) for (err in listOf(0.0, 20.0)) {
-            val b = TrackMath.boarding(trip(wait, stopErr = err), 100.0)!!
-            assertEquals("arrive", 240.0, (b.arrive - t0) / 1000.0, 25.0)
-            assertEquals("depart", 240.0 + wait, (b.depart - t0) / 1000.0, 12.0)
+    @Test fun boardingTimesEvenWhenSavedStopIsOff() {
+        for (wait in listOf(20, 180, 600)) for ((al, sd) in listOf(0.0 to 0.0, 0.0 to 30.0, 45.0 to 0.0, -45.0 to 10.0)) {
+            val m = "wait=$wait along=$al side=$sd"
+            val b = TrackMath.boarding(trip(wait, along = al, side = sd), 100.0)
+            assertNotNull(m, b)
+            assertEquals("arrive $m", 240.0, (b!!.arrive - t0) / 1000.0, 30.0)
+            assertEquals("depart $m", 240.0 + wait, (b.depart - t0) / 1000.0, 12.0)
+            assertEquals("spot $m", 0.0, TrackMath.meters(b.spot.lat, b.spot.lng, lat0, lng0), 8.0)
         }
     }
 
     @Test fun trafficLightInsideRadiusDoesNotDelayDeparture() {
-        val b = TrackMath.boarding(trip(120, lightS = 60), 100.0)!!
+        val b = TrackMath.boarding(trip(120, lightS = 90), 100.0)!!
         assertEquals(360.0, (b.depart - t0) / 1000.0, 12.0)
     }
 
     @Test fun walkingPastOrDrivingPastIsNotBoarding() {
         assertNull(TrackMath.boarding(trip(20, bus = false), 100.0))
-        val drive = (0..60).map { Fix(sec(it * 5), Math.abs(600.0 - it * 50), 10.0, 10.0) }
-        assertNull(TrackMath.boarding(drive, 100.0))
+        assertNull(TrackMath.boarding((0..60).map { fix(it * 5, 600.0 - it * 50, 10.0, 0.0, 0.0) }, 100.0))
         assertNull(TrackMath.boarding(emptyList(), 100.0))
     }
 
@@ -51,6 +60,18 @@ class LogicTest {
         val f = trip(20, bus = false).toMutableList()
         f[f.size - 5] = f[f.size - 5].copy(speed = 9.0)
         assertNull(TrackMath.boarding(f, 100.0))
+    }
+
+    private fun at(d: Int, north: Double) = Ride(t0 - d * 86_400_000L, "08:14", "auto", lat = lat0 + north / 111_195.0, lng = lng0)
+
+    @Test fun stopIsLearnedFromBoardings() {
+        assertNull(TrackMath.learnStop(listOf(ride(1), ride(2)), 0))
+        val l = TrackMath.learnStop(listOf(at(1, -5.0), at(2, 0.0), at(3, 5.0), at(4, 90.0)), 0)!! // 하루 튄 값에 안 끌려감
+        assertEquals(4, l.n); assertTrue(TrackMath.meters(l.lat, l.lng, lat0, lng0) < 4)
+        assertEquals(100, TrackMath.learnStop((1..5).map { at(it, it * 2.0) }, 0)!!.radius)
+        assertEquals(140, TrackMath.learnStop((1..6).map { at(it, if (it % 2 == 0) 60.0 else -60.0) }, 0)!!.radius)
+        // 정류장을 직접 바꾼 뒤에는 그 이후 탑승만
+        assertEquals(2, TrackMath.learnStop((1..5).map { at(it, 0.0) }, t0 - (2.5 * 86_400_000).toLong())!!.n)
     }
 
     private val set = Settings()

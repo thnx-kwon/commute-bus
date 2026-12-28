@@ -48,7 +48,7 @@ object Updater {
     }
 
     /** APK 내려받기 (백그라운드 스레드). GitHub → 저장소 서버로 리다이렉트될 때 토큰은 떼고 받는다. */
-    fun download(act: Activity, l: Latest, token: String): File {
+    fun download(act: Activity, l: Latest, token: String, progress: (Int) -> Unit = {}): File {
         var con = open(l.assetUrl, token, "application/octet-stream")
         var hops = 0
         while (con.responseCode in 300..399 && hops++ < 5) {
@@ -60,13 +60,30 @@ object Updater {
         if (con.responseCode != 200) throw IllegalStateException("다운로드 실패 HTTP ${con.responseCode}")
         val dir = File(act.cacheDir, "apk").apply { mkdirs() }
         val f = File(dir, "update.apk")
-        con.inputStream.use { inp -> f.outputStream().use { inp.copyTo(it) } }
+        val total = con.contentLengthLong
+        var got = 0L
+        var last = -1
+        con.inputStream.use { inp ->
+            f.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    out.write(buf, 0, n); got += n
+                    val pct = if (total > 0) (got * 100 / total).toInt() else 0
+                    if (pct != last) { last = pct; progress(pct) }
+                }
+            }
+        }
+        if (total > 0 && got != total) throw IllegalStateException("받다가 끊겼어요. 다시 눌러 주세요")
         return f
     }
 
+    fun canInstall(act: Activity) = act.packageManager.canRequestPackageInstalls()
+
     /** UI 스레드에서 호출: 설치 화면 열기. 처음 한 번은 '이 출처 허용'이 필요. */
     fun install(act: Activity, f: File): Boolean {
-        if (!act.packageManager.canRequestPackageInstalls()) {
+        if (!canInstall(act)) {
             act.startActivity(Intent(AndroidSettings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:${act.packageName}")))
             return false
         }

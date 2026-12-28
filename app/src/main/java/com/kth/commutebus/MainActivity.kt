@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.text.InputType
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -26,9 +27,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -62,11 +65,15 @@ class MainActivity : AppCompatActivity() {
     private var latest: Updater.Latest? = null
     private var updErr: String? = null
     private var showAdv = false
+    private var updText: String? = null      // 내려받는 동안 버튼에 보일 글
+    private var updBtn: Button? = null
+    private var pendingApk: File? = null     // 받아 둔 APK ('이 출처 허용'을 켜고 돌아오면 이어서 설치)
     private var busy = false
 
     override fun onResume() {
         super.onResume(); render()
         MorningService.schedule(this); MorningService.start(this)
+        pendingApk?.let { if (Updater.canInstall(this)) { pendingApk = null; Updater.install(this, it) } }
         // 12시간마다 조용히 새 버전 확인
         val last = Store.getT(this, "updCheck")
         if (System.currentTimeMillis() - last > 12 * 3600_000L) checkUpdate(silent = true)
@@ -85,7 +92,9 @@ class MainActivity : AppCompatActivity() {
 
         rule(10); text("출근버스 예측", 22f, true)
         latest?.takeIf { it.build > BuildConfig.VERSION_CODE }?.let { l ->
-            root.addView(btn("새 버전 build-${l.build} 설치하기 (지금 build-${BuildConfig.VERSION_CODE})", primary = true) { installUpdate(l) })
+            val b = btn(updText ?: "새 버전 build-${l.build} 설치하기 (지금 build-${BuildConfig.VERSION_CODE})", primary = true) { installUpdate(l) }
+            updBtn = b
+            root.addView(b)
         }
 
         // 결론
@@ -161,16 +170,18 @@ class MainActivity : AppCompatActivity() {
         root.addView(btn("입력한 좌표로 정류장 설정") {
             val v = ll.text.split(",").mapNotNull { it.trim().toDoubleOrNull() }
             if (v.size != 2) { toast("예: 37.21234, 127.07123"); return@btn }
-            Store.saveSettings(this, Store.settings(this).copy(stopLat = v[0], stopLng = v[1])); restart(); render()
+            Store.saveSettings(this, Store.settings(this).copy(stopLat = v[0], stopLng = v[1], radius = 100, stopSetAt = System.currentTimeMillis())); restart(); render()
         })
 
         // 앱이 배우는 값
         section("앱이 알아서 맞추는 값")
         val (wk, wkN) = Predictor.walkFor(rides, s)
         val (ld, ldN) = Predictor.alertLead(rides)
+        val stN = TrackMath.learnStop(rides, s.stopSetAt)?.n ?: 0
         text(
             "걷는 시간: ${Math.round(wk)}분 " + (if (wkN == 0) "(임시값 · 아직 못 쟀어요)" else "(측정 ${wkN}회)") +
                 "\n출발 알림: 나갈 시각 ${Math.round(ld)}분 전 " + (if (ldN < 3) "(배우는 중 $ldN/3)" else "(알림 뒤 나서기까지 ${ldN}회 기준)") +
+                "\n정류장 위치·반경: ${s.radius}m " + (if (stN < Tracker.LEARN_STOP) "(배우는 중 $stN/${Tracker.LEARN_STOP})" else "(탄 자리 ${stN}번 기준)") +
                 "\n버스 출발 시각: 정류장까지의 위치로 보정",
             14f,
         )
@@ -206,7 +217,6 @@ class MainActivity : AppCompatActivity() {
         val advBtn = btn(if (showAdv) "고급 설정 접기" else "고급 설정 (보통은 그대로 두세요)") {}
         root.addView(advBtn)
         val advFrom = root.childCount
-        val eRad = edit("정류장 반경 (m, 80~150 권장)", "${s.radius}", InputType.TYPE_CLASS_NUMBER)
         val eW1 = edit("자동 기록 시작 시각", s.w1, InputType.TYPE_CLASS_DATETIME)
         val eW2 = edit("자동 기록 끝 시각", s.w2, InputType.TYPE_CLASS_DATETIME)
         val swWd = switch("평일만", s.weekdaysOnly)
@@ -228,7 +238,6 @@ class MainActivity : AppCompatActivity() {
             Store.saveSettings(this, cur.copy(
                 slots = sl,
                 safe = (rg.findViewById<RadioButton>(rg.checkedRadioButtonId)?.tag as? Double) ?: cur.safe,
-                radius = (eRad.text.toString().toIntOrNull() ?: cur.radius).coerceIn(50, 500),
                 w1 = okT(eW1.text.toString(), cur.w1), w2 = okT(eW2.text.toString(), cur.w2),
                 weekdaysOnly = swWd.isChecked, requireVehicle = swVeh.isChecked, alarmOn = swAl.isChecked,
                 fav = cur.fav?.takeIf { it in sl },
@@ -373,18 +382,21 @@ class MainActivity : AppCompatActivity() {
         }.start()
     }
 
+    private fun showUpd(t: String?) { updText = t; if (t != null) updBtn?.text = t else render() }
+
     private fun installUpdate(l: Updater.Latest) {
-        if (busy) return
+        if (busy) { if (updText == null) toast("잠시 뒤 다시 눌러 주세요"); return }
         busy = true
-        toast("내려받는 중…")
+        showUpd("내려받는 중…")
         val token = Store.settings(this).ghToken
         Thread {
-            val res = runCatching { Updater.download(this, l, token) }
+            val res = runCatching { Updater.download(this, l, token) { p -> runOnUiThread { showUpd("내려받는 중 $p%") } } }
             runOnUiThread {
                 busy = false
+                showUpd(null)
                 res.onSuccess { f ->
-                    if (!Updater.install(this, f)) toast("'이 출처 허용'을 켜고 돌아와서 다시 누르세요")
-                }.onFailure { toast("다운로드 실패: ${it.message}") }
+                    if (!Updater.install(this, f)) { pendingApk = f; toast("'이 출처 허용'을 켜고 뒤로 돌아오면 이어서 설치돼요") }
+                }.onFailure { updErr = it.message; toast("다운로드 실패: ${it.message}"); render() }
             }
         }.start()
     }
@@ -398,7 +410,7 @@ class MainActivity : AppCompatActivity() {
             .addOnSuccessListener { loc ->
                 if (loc == null) { toast("위치를 받지 못했어요. 위치를 켜고 다시 시도하세요"); return@addOnSuccessListener }
                 val cur = Store.settings(this)
-                Store.saveSettings(this, cur.copy(stopLat = loc.latitude, stopLng = loc.longitude))
+                Store.saveSettings(this, cur.copy(stopLat = loc.latitude, stopLng = loc.longitude, radius = 100, stopSetAt = System.currentTimeMillis()))
                 toast("정류장 설정 (오차 약 ${loc.accuracy.toInt()}m)"); restart(); render()
             }
             .addOnFailureListener { toast("위치 오류: ${it.message}") }
@@ -471,6 +483,11 @@ class MainActivity : AppCompatActivity() {
         Button(this).apply {
             text = label; isAllCaps = false; textSize = 15f
             if (primary || on) { setBackgroundColor(if (primary) red else ink); setTextColor(if (primary) Color.WHITE else if (night()) Color.BLACK else Color.WHITE) }
+            // 배경색을 바꾸면 눌림 표시가 사라져서 따로 얹음
+            if (primary || on) TypedValue().let { v ->
+                theme.resolveAttribute(android.R.attr.selectableItemBackground, v, true)
+                foreground = ContextCompat.getDrawable(context, v.resourceId)
+            }
             setOnClickListener { f() }
         }
 
