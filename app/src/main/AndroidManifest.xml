@@ -9,6 +9,11 @@
     <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 출근 시간대에만 켜지는 측정 서비스: 집 와이파이 끊김 + 정류장까지 위치 -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
@@ -41,6 +46,9 @@
         <receiver android:name=".GeofenceReceiver" android:exported="false" />
         <receiver android:name=".ActivityReceiver" android:exported="false" />
         <receiver android:name=".AlarmReceiver" android:exported="false" />
+        <receiver android:name=".MorningReceiver" android:exported="false" />
+        <service android:name=".MorningService" android:exported="false"
+            android:foregroundServiceType="location" />
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

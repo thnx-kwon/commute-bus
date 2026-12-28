@@ -26,11 +26,13 @@ import kotlin.math.abs
  *  - 정류장 지오펜스 진입(near) → 이탈(exit)
  *  - 차량 탑승 인식 IN_VEHICLE 진입(veh)
  *  출근 시간대에 exit 와 veh 가 10분 안에 함께 일어나면 탑승으로 기록.
- *  기록 시각 = 둘 중 이른 쪽 - 보정(분). (설정에서 차량 인식 없이 이탈만으로 기록도 가능)
- *  집 지오펜스 이탈 → 정류장 진입으로 걷는 시간도 함께 기록.
+ *  기록 시각 = 정류장 앞에 마지막으로 있던 시각(MorningService가 모은 위치), 없으면 둘 중 이른 쪽.
+ *  걷는 시간 = 집 와이파이 끊김(-1분) → 정류장 도착.
  */
 object Tracker {
     private const val WINDOW = 10 * 60_000L
+    private const val DOOR = 60_000L          // 현관문 → 와이파이가 끊기기까지
+    private const val MAX_WALK = 25 * 60_000L // 이보다 길면 바로 버스 타러 간 게 아님
 
     fun has(c: Context, p: String) =
         ContextCompat.checkSelfPermission(c, p) == PackageManager.PERMISSION_GRANTED
@@ -54,30 +56,20 @@ object Tracker {
         if (s.stopLat == null || s.stopLng == null) { done("정류장 위치를 먼저 정하세요"); return }
         if (!permsOk(c)) { done("권한이 부족해요 (위치 '항상 허용', 신체 활동)"); return }
 
-        val fences = mutableListOf(
-            Geofence.Builder()
-                .setRequestId("stop")
-                .setCircularRegion(s.stopLat, s.stopLng, s.radius.toFloat())
-                .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
-                .build(),
-        )
-        if (s.homeLat != null && s.homeLng != null) {
-            fences += Geofence.Builder()
-                .setRequestId("home")
-                .setCircularRegion(s.homeLat, s.homeLng, s.homeRadius.toFloat())
-                .setExpirationDuration(Geofence.NEVER_EXPIRE)
-                .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_EXIT)
-                .build()
-        }
+        val fence = Geofence.Builder()
+            .setRequestId("stop")
+            .setCircularRegion(s.stopLat, s.stopLng, s.radius.toFloat())
+            .setExpirationDuration(Geofence.NEVER_EXPIRE)
+            .setTransitionTypes(Geofence.GEOFENCE_TRANSITION_ENTER or Geofence.GEOFENCE_TRANSITION_EXIT)
+            .build()
         val req = GeofencingRequest.Builder()
             .setInitialTrigger(GeofencingRequest.INITIAL_TRIGGER_ENTER)
-            .addGeofences(fences).build()
+            .addGeofence(fence).build()
         val gpi = pi(c, GeofenceReceiver::class.java, 1)
         val gc = LocationServices.getGeofencingClient(c)
         gc.removeGeofences(gpi).addOnCompleteListener {
             gc.addGeofences(req, gpi)
-                .addOnSuccessListener { done("자동 기록 켜짐 · 정류장 ${s.radius}m" + if (fences.size > 1) " · 집 ${s.homeRadius}m" else " · 집 미설정") }
+                .addOnSuccessListener { done("자동 기록 켜짐") }
                 .addOnFailureListener { e -> done("지오펜스 등록 실패: ${e.message} (위치·Google 위치 정확도 켜기)") }
         }
 
@@ -108,6 +100,28 @@ object Tracker {
         return true
     }
 
+    data class Measured(val left: Long, val walk: Double?, val alert: Long)
+
+    /** 오늘 집을 나선 시각, 정류장까지 걸은 시간, 출발 알림이 울린 시각. ts = 버스 출발 시각 */
+    fun measure(c: Context, s: Settings, ts: Long): Measured {
+        val off = Store.getT(c, "wifiOff")
+        val near = Store.getT(c, "near")
+        // 정류장 도착: 위치 기록 우선. 없으면 반경에 들어온 시각 + 반경만큼 걷는 시간(초속 1.2m)
+        val arrive = TrackMath.arrival(Track.fixes, s.radius.toDouble())
+            ?: if (near != 0L) minOf(near + (s.radius / 1.2 * 1000).toLong(), ts) else 0L
+        if (off == 0L || arrive <= off || arrive > ts || arrive - off > MAX_WALK || !Store.sameDay(off, ts)) {
+            return Measured(0L, null, 0L)
+        }
+        val left = off - DOOR
+        val al = Store.getT(c, "alertAt")
+        return Measured(left, (arrive - left) / 60_000.0, if (al != 0L && Store.sameDay(al, ts)) al else 0L)
+    }
+
+    /** 탑승이 기록된 뒤 정리: 측정 서비스 끄고 오늘 위치 지움. */
+    fun finish(c: Context) {
+        MorningService.stop(c); Track.clear()
+    }
+
     /** 조건이 갖춰지면 탑승 기록. 리시버들이 이벤트마다 호출. */
     fun evaluate(c: Context) {
         val s = Store.settings(c)
@@ -126,18 +140,14 @@ object Tracker {
             if (now - exit > 2 * WINDOW) Store.putT(c, "exit", 0) // 너무 오래 기다림 → 포기
             return
         }
-        val base = if (vehOk) minOf(exit, veh) else exit
-        val ts = base - s.lag * 60_000L
-        // 걷는 시간: 집 반경 이탈(- 집 안 이동 보정) → 정류장 반경 진입. 40분 넘으면 다른 일로 봄
-        val homeExit = Store.getT(c, "home")
-        var left = 0L
-        var walk: Double? = null
-        if (homeExit != 0L && homeExit < near && near - homeExit < 40 * 60_000L) {
-            left = homeExit - s.doorLag * 60_000L
-            walk = (near - left) / 60_000.0
-        }
+        // 위치를 5초 간격으로 모은 날은 정류장 도착·출발을 그걸로 맞추고, 아니면 감지 시각을 씀
+        val track = TrackMath.boarding(Track.fixes, s.radius.toDouble())
+        val ts = track?.depart ?: if (vehOk) minOf(exit, veh) else exit
+        val m = measure(c, s, ts)
         Store.putT(c, "exit", 0); Store.putT(c, "veh", 0); Store.putT(c, "near", 0)
-        val r = Store.addRide(c, ts, "auto", left, walk) ?: return
+        val r = Store.addRide(c, ts, "auto", m.left, m.walk, m.alert) ?: return
+        finish(c)
+        val walk = m.walk
         val d = Predictor.minOf(r.ts) - Predictor.toM(r.slot)
         val w = walk?.let { " · 걸은 시간 ${"%.0f".format(it)}분" } ?: ""
         Notifier.info(c, "탑승 기록 ${Predictor.hm(Predictor.minOf(r.ts))}",
@@ -150,12 +160,12 @@ class GeofenceReceiver : BroadcastReceiver() {
         val e = GeofencingEvent.fromIntent(i) ?: return
         if (e.hasError()) return
         val t = e.triggeringLocation?.time ?: System.currentTimeMillis()
-        val ids = e.triggeringGeofences?.map { it.requestId } ?: emptyList()
-        if ("home" in ids && e.geofenceTransition == Geofence.GEOFENCE_TRANSITION_EXIT) {
-            if (Tracker.inWindow(Store.settings(c), t)) Store.putT(c, "home", t)
-        }
-        if ("stop" in ids) when (e.geofenceTransition) {
-            Geofence.GEOFENCE_TRANSITION_ENTER -> Store.putT(c, "near", t)
+        if (e.triggeringGeofences?.none { it.requestId == "stop" } != false) return
+        when (e.geofenceTransition) {
+            Geofence.GEOFENCE_TRANSITION_ENTER -> {
+                Store.putT(c, "near", t)
+                MorningService.start(c, MorningService.ACT_NEAR)
+            }
             Geofence.GEOFENCE_TRANSITION_EXIT -> { Store.putT(c, "exit", t); Tracker.evaluate(c) }
         }
     }
@@ -182,5 +192,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
         Tracker.start(c)       // 재부팅하면 지오펜스가 지워지므로 다시 등록
         Notifier.scheduleNext(c)
+        MorningService.schedule(c)
+        MorningService.start(c)
     }
 }

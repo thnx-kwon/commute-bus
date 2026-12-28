@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
  *     같은 요일 기록이 4개 이상이면 그 요일 것만 쓴다.
  *  2) 예상 도착 = 예정 + 지연의 중앙값
  *  3) 집 출발 = 예정 + 지연의 하위 분위수(확실도) - 걷는 시간
- *     걷는 시간은 집 반경 이탈 → 정류장 반경 진입을 매일 재서, 측정값의 75% 분위수를 씀.
+ *     걷는 시간은 집 와이파이 끊김 → 정류장 도착을 매일 재서, 측정값의 75% 분위수를 씀.
  *     하위 10%를 쓰면 "버스가 평소보다 일찍 오는 날"까지 대비 → 10번 중 9번은 탄다.
  *  기록이 3개 미만이면 예정 시각 - 걷는 시간 - 2분.
  */
@@ -76,11 +76,29 @@ object Predictor {
         val walk: Double = 0.0, val walkN: Int = 0,
     )
 
-    /** 걷는 시간: 측정값이 3개 이상이면 최근 20개의 75% 분위수(빠듯하게면 중앙값), 아니면 설정값. */
+    /** 걷는 시간: 최근 20번의 75% 분위수(빠듯하게면 중앙값). 1~2번뿐이면 그중 긴 쪽, 없으면 임시값. */
     fun walkFor(rides: List<Ride>, s: Settings): Pair<Double, Int> {
         val w = rides.filter { it.walk != null }.sortedByDescending { it.ts }.take(20).map { it.walk!! }
-        if (w.size < 3) return s.walk.toDouble() to w.size
+        if (w.isEmpty()) return s.walk.toDouble() to 0
+        if (w.size < 3) return w.max() to w.size
         return quantile(w, if (s.safe >= 0.5) 0.5 else 0.75) to w.size
+    }
+
+    /**
+     * 출발 알림을 나갈 시각 몇 분 전에 울릴지: 알림이 울리고 실제로 집을 나서기까지 걸린 시간에서 배움.
+     * 최근 20번의 75% 분위수(2~15분). 3번 모이기 전에는 3분.
+     */
+    fun alertLead(rides: List<Ride>): Pair<Double, Int> {
+        val r = rides.filter { it.alert != 0L && it.left > it.alert && it.left - it.alert <= 20 * 60_000L }
+            .sortedByDescending { it.ts }.take(20).map { (it.left - it.alert) / 60_000.0 }
+        if (r.size < 3) return 3.0 to r.size
+        return quantile(r, 0.75).coerceIn(2.0, 15.0) to r.size
+    }
+
+    /** 지금 나가면 탈 수 있는 버스들 (나갈 시각이 아직 안 지난 것, 빠른 순). */
+    fun upcoming(rides: List<Ride>, s: Settings, now: Long): List<Plan> {
+        val nm = minOf(now).toInt()
+        return s.slots.sortedBy { toM(it) }.map { plan(rides, s, it, dowOf(now)) }.filter { it.leave >= nm }
     }
 
     private val DAYS = arrayOf("", "일", "월", "화", "수", "목", "금", "토")
