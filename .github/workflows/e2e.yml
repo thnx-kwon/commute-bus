@@ -15,7 +15,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with: { gradle-version: "8.7" }
       - name: Unit tests and build
-        run: GITHUB_RUN_NUMBER=99 gradle testDebugUnitTest assembleDebug --no-daemon
+        run: |
+          GITHUB_RUN_NUMBER=6 gradle testDebugUnitTest assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk lowver.apk
+          GITHUB_RUN_NUMBER=99 gradle assembleDebug --no-daemon
       - name: KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
