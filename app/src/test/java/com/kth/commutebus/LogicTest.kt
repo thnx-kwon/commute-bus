@@ -85,7 +85,20 @@ class LogicTest {
         assertEquals(5.0 to 0, Predictor.walkFor(listOf(ride(1)), set))
         assertEquals(8.0 to 2, Predictor.walkFor(listOf(ride(1, 6.0), ride(2, 8.0)), set))
         val (w, n) = Predictor.walkFor((1..5).map { ride(it, 5.0 + it) }, set)
-        assertEquals(5, n); assertEquals(9.0, w, 1e-9)
+        assertEquals(5, n); assertEquals(9.6, w, 1e-9)
+    }
+
+    /** 신호에 걸리는 날(걸음 6분↔9분)과 버스 흔들림(0~2분)이 섞여도 고른 확실도만큼 타는지 직접 세어 봄. */
+    @Test fun leaveTimeKeepsThePromisedOdds() {
+        val walk = listOf(6.0, 6.0, 6.5, 6.0, 9.0, 6.0, 8.5, 6.0, 9.0, 6.0, 7.5, 6.0, 6.0, 9.0, 6.5, 6.0, 8.0, 6.0, 6.0, 9.0)
+        val rides = walk.mapIndexed { i, w -> ride(i + 1, w).let { it.copy(ts = it.ts + (i * 7 % 5) * 30_000L) } }
+        for (safe in listOf(0.1, 0.25, 0.5)) {
+            val p = Predictor.plan(rides, set.copy(safe = safe), "08:14", 0)
+            var ok = 0; var all = 0
+            for (d in p.delays) for (w in walk) { all++; if (p.leave + w <= 8 * 60 + 14 + d + 1e-9) ok++ }
+            val rate = ok.toDouble() / all
+            assertTrue("safe=$safe rate=$rate", rate >= 1 - safe - 0.01 && rate < 1 - safe + 0.2)
+        }
     }
 
     @Test fun alertLeadIsLearned() {
@@ -93,6 +106,51 @@ class LogicTest {
         val (l, n) = Predictor.alertLead((1..5).map { ride(it, 6.0, 4.0 + it) })
         assertEquals(5, n); assertEquals(8.0, l, 1e-6)
         assertEquals(15.0, Predictor.alertLead((1..5).map { ride(it, 6.0, 19.0) }).first, 1e-9)
+    }
+
+    private fun cal(h: Int, m: Int) = Calendar.getInstance().apply { set(2026, 11, 29, h, m, 0); set(Calendar.MILLISECOND, 0) }.timeInMillis
+
+    @Test fun walkingShowsBusTimes() {
+        // 08:08에 나섬, 임시 5분 → 08:13 도착
+        val a = Predictor.walking(emptyList(), set, cal(8, 10), cal(8, 8))
+        assertEquals("08:14 버스 타러 가는 중", a.title)
+        assertEquals("정류장 08:13쯤 도착 · 다음 버스 08:22, 08:35", a.text)
+        assertEquals(494.0, a.bus!!, 1e-9)
+        // 08:11에 나섬 → 08:16 도착: 08:14는 빠듯
+        val b = Predictor.walking(emptyList(), set, cal(8, 13), cal(8, 11))
+        assertEquals("08:22 버스 타러 가는 중", b.title)
+        assertEquals("정류장 08:16쯤 도착 · 08:14 버스는 빠듯해요 · 다음 버스 08:35, 08:43", b.text)
+        // 정류장에서 기다리는 중 / 막차 / 다 끝남
+        assertEquals("다음 버스 08:35, 08:43", Predictor.walking(emptyList(), set, cal(8, 18), cal(8, 8)).text)
+        assertEquals("마지막 버스예요", Predictor.walking(emptyList(), set, cal(9, 5), cal(8, 55)).text)
+        assertNull(Predictor.walking(emptyList(), set, cal(9, 20), cal(9, 10)).bus)
+    }
+
+    /** times = 최신순 "HH:mm", 하루 간격 */
+    private fun hist(vararg times: String) = times.mapIndexed { i, t ->
+        val m = Predictor.toM(t); Ride(cal(m / 60, m % 60) - (i + 1) * 86_400_000L, Predictor.slotFor(m.toDouble(), set.slots), "auto")
+    }
+
+    @Test fun realHistoryDoesNotChangeTheTimetable() {
+        val h = hist("08:35", "08:22", "08:22", "07:52", "09:08", "08:41", "06:59", "07:50", "09:08", "08:14", "09:08", "08:14", "07:43",
+            "08:43", "09:08", "08:37", "07:41", "07:56", "08:35", "07:40", "08:44", "09:10", "07:00", "09:07", "07:10")
+        assertNull(Predictor.learnSlots(h, set.slots, emptyList()))
+    }
+
+    @Test fun newBusIsAddedAfterTwoRides() {
+        assertNull(Predictor.learnSlots(hist("07:26", "08:14"), set.slots, emptyList()))
+        val l = Predictor.learnSlots(hist("07:26", "08:14", "07:27"), set.slots, emptyList())!!
+        assertEquals(1, l.added.size); assertTrue(l.added[0] in listOf("07:26", "07:27"))
+        assertEquals(set.slots.size + 1, l.slots.size); assertEquals(2, l.assign.size); assertTrue(l.moved.isEmpty())
+        assertNull(Predictor.learnSlots(hist("07:26", "07:27"), set.slots, listOf("07:26"))) // 직접 지운 배차
+    }
+
+    @Test fun changedBusTimeIsFollowed() {
+        val h = hist("08:18", "08:17", "08:18", "08:14", "08:14", "08:13", "08:14", "08:14")
+        val l = Predictor.learnSlots(h, set.slots, emptyList())!!
+        assertEquals(mapOf("08:14" to "08:18"), l.moved); assertTrue("08:14" !in l.slots)
+        assertEquals(498.0, Predictor.plan(h, set, "08:14", 0).bus, 1.0) // 예측도 바뀐 뒤 기록만
+        assertNull(Predictor.learnSlots(hist("08:18", "08:14", "08:14", "08:14"), set.slots, emptyList())) // 하루 늦은 건 그대로
     }
 
     @Test fun upcomingSkipsBusesAlreadyMissed() {

@@ -71,7 +71,7 @@ class MainActivity : AppCompatActivity() {
     private var busy = false
 
     override fun onResume() {
-        super.onResume(); render()
+        super.onResume(); Store.learnSlots(this); render()
         MorningService.schedule(this); MorningService.start(this)
         pendingApk?.let { if (Updater.canInstall(this)) { pendingApk = null; Updater.install(this, it) } }
         // 12시간마다 조용히 새 버전 확인
@@ -136,6 +136,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
         text("최근 40번까지 사용. 같은 요일 기록이 4개 이상이면 요일별로 따로 계산.", 12f, color = mut, top = 6)
+        val note = Store.getS(this, "slotNote")
+        if (note.isNotEmpty()) text("${SimpleDateFormat("M/d", Locale.KOREA).format(Date(Store.getT(this, "slotNote")))} 시간표 반영: $note", 13f, top = 4)
 
         // 자동 기록
         section("자동 기록")
@@ -176,10 +178,11 @@ class MainActivity : AppCompatActivity() {
         // 앱이 배우는 값
         section("앱이 알아서 맞추는 값")
         val (wk, wkN) = Predictor.walkFor(rides, s)
+        val ws = Predictor.walks(rides)
         val (ld, ldN) = Predictor.alertLead(rides)
         val stN = TrackMath.learnStop(rides, s.stopSetAt)?.n ?: 0
         text(
-            "집 문에서 정류장까지: ${Math.round(wk)}분 " + (if (wkN == 0) "(임시값 · 아직 못 쟀어요)" else "(측정 ${wkN}회)") +
+            "집 문에서 정류장까지: ${Math.round(wk)}분 " + (if (wkN == 0) "(임시값 · 아직 못 쟀어요)" else "(${Math.round(ws.min())}~${Math.round(ws.max())}분 걸림 · 측정 ${wkN}회)") +
                 "\n출발 알림: 나갈 시각 ${Math.round(ld)}분 전 " + (if (ldN < 3) "(배우는 중 $ldN/3)" else "(알림 뒤 나서기까지 ${ldN}회 기준)") +
                 "\n정류장 위치·반경: ${s.radius}m " + (if (stN < Tracker.LEARN_STOP) "(배우는 중 $stN/${Tracker.LEARN_STOP})" else "(탄 자리 ${stN}번 기준)") +
                 "\n버스 출발 시각: 정류장까지의 위치로 보정",
@@ -237,6 +240,7 @@ class MainActivity : AppCompatActivity() {
             val cur = Store.settings(this)
             Store.saveSettings(this, cur.copy(
                 slots = sl,
+                noSlots = (cur.noSlots + (cur.slots - sl.toSet())).filter { it !in sl }.distinct(),
                 safe = (rg.findViewById<RadioButton>(rg.checkedRadioButtonId)?.tag as? Double) ?: cur.safe,
                 w1 = okT(eW1.text.toString(), cur.w1), w2 = okT(eW2.text.toString(), cur.w2),
                 weekdaysOnly = swWd.isChecked, requireVehicle = swVeh.isChecked, alarmOn = swAl.isChecked,
@@ -347,7 +351,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun walkLabel(p: Predictor.Plan) =
-        "걷는 ${Math.round(p.walk)}분 포함 " + if (p.walkN == 0) "(임시값)" else "(측정 ${p.walkN}회)"
+        "정류장까지 ${Math.round(p.walk)}분 잡음 " + if (p.walkN == 0) "(임시값)" else "(측정 ${p.walkN}회)"
 
     /** 수동 기록: 출근 시간대가 아니면 한 번 묻고, 기록 뒤에는 되돌리기 제공. */
     private fun recordNow() {

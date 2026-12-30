@@ -31,7 +31,7 @@ import kotlin.math.abs
  */
 object Tracker {
     private const val WINDOW = 10 * 60_000L
-    private const val DOOR = 120_000L         // 현관문 → 엘리베이터 출발(기다림 포함) 여유. 아침 기록이 쌓이면 조정
+    const val DOOR = 120_000L         // 현관문 → 엘리베이터 출발(기다림 포함) 여유. 아침 기록이 쌓이면 조정
     private const val MAX_WALK = 25 * 60_000L // 이보다 길면 바로 버스 타러 간 게 아님
 
     fun has(c: Context, p: String) =
@@ -166,11 +166,12 @@ object Tracker {
         val r = Store.addRide(c, ts, "auto", m.left, m.walk, m.alert, track?.spot) ?: return
         finish(c)
         applyLearnedStop(c)
+        val news = Store.learnSlots(c)?.let { " · 시간표: $it" } ?: ""
         val walk = m.walk
         val d = Predictor.minOf(r.ts) - Predictor.toM(r.slot)
         val w = walk?.let { " · 걸은 시간 ${"%.0f".format(it)}분" } ?: ""
         Notifier.info(c, "탑승 기록 ${Predictor.hm(Predictor.minOf(r.ts))}",
-            "${r.slot} 버스 (${if (d >= 0) "+" else ""}${d.toInt()}분)$w · 틀렸으면 앱에서 고치세요")
+            "${r.slot} 버스 (${if (d >= 0) "+" else ""}${d.toInt()}분)$w$news · 틀렸으면 앱에서 고치세요")
     }
 }
 
@@ -209,6 +210,7 @@ class ActivityReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
+        Store.learnSlots(c)
         Tracker.start(c)       // 재부팅하면 지오펜스가 지워지므로 다시 등록
         Notifier.scheduleNext(c)
         MorningService.schedule(c)
