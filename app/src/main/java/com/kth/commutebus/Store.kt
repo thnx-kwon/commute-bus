@@ -22,6 +22,7 @@ data class Ride(
 data class Settings(
     // 기본 배차: 2026-11~12 탑승 기록에서 찾은 실제 출발 시각 (설정에서 수정)
     val slots: List<String> = listOf("07:00", "07:10", "07:41", "07:52", "08:14", "08:22", "08:35", "08:43", "09:08"),
+    val noSlots: List<String> = emptyList(), // 직접 지운 배차 — 앱이 다시 넣지 않음
     val walk: Int = 5,             // 걷는 시간(분) — 아직 한 번도 못 쟀을 때만 사용
     val safe: Double = 0.1,        // 0.1 = 10번 중 9번 탑승, 0.25, 0.5
     val w1: String = "05:50",      // 자동 기록 허용 시간대
@@ -85,6 +86,20 @@ object Store {
         val list = rides(c); list.removeAll { it.ts == ts }; saveRides(c, list); Notifier.scheduleNext(c)
     }
 
+    /** 새로 다니거나 시각이 바뀐 버스를 시간표에 반영. 바뀐 내용을 글로 돌려줌(없으면 null). */
+    fun learnSlots(c: Context): String? {
+        val s = settings(c)
+        val list = rides(c)
+        val l = Predictor.learnSlots(list.filter { Tracker.inWindow(s, it.ts) }, s.slots, s.noSlots) ?: return null
+        list.forEach { r -> r.slot = l.assign[r.ts] ?: l.moved[r.slot] ?: r.slot }
+        saveRides(c, list)
+        saveSettings(c, s.copy(slots = l.slots, fav = s.fav?.let { l.moved[it] ?: it }))
+        val msg = (l.added.map { "$it 버스 추가" } + l.moved.map { "${it.key} → ${it.value} 변경" }).joinToString(", ")
+        putS(c, "slotNote", msg); putT(c, "slotNote", System.currentTimeMillis())
+        Notifier.scheduleNext(c)
+        return msg
+    }
+
     /** 배차 시각이 바뀌면 모든 기록을 새 배차에 다시 붙임. */
     fun reassign(c: Context, slots: List<String>) {
         val list = rides(c)
@@ -104,6 +119,7 @@ object Store {
         val sl = o.optJSONArray("slots")
         return Settings(
             slots = if (sl != null) List(sl.length()) { sl.getString(it) } else d.slots,
+            noSlots = o.optJSONArray("noSlots")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList(),
             walk = o.optInt("walk", d.walk),
             safe = o.optDouble("safe", d.safe),
             w1 = o.optString("w1", d.w1),
@@ -126,7 +142,7 @@ object Store {
 
     private fun settingsJson(s: Settings): JSONObject {
         val o = JSONObject()
-            .put("slots", JSONArray(s.slots))
+            .put("slots", JSONArray(s.slots)).put("noSlots", JSONArray(s.noSlots))
             .put("walk", s.walk).put("safe", s.safe)
             .put("w1", s.w1).put("w2", s.w2)
             .put("weekdaysOnly", s.weekdaysOnly).put("requireVehicle", s.requireVehicle)

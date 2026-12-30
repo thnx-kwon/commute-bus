@@ -71,7 +71,7 @@ class MainActivity : AppCompatActivity() {
     private var busy = false
 
     override fun onResume() {
-        super.onResume(); render()
+        super.onResume(); Store.learnSlots(this); render()
         MorningService.schedule(this); MorningService.start(this)
         pendingApk?.let { if (Updater.canInstall(this)) { pendingApk = null; Updater.install(this, it) } }
         // 12시간마다 조용히 새 버전 확인
@@ -136,6 +136,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
         text("최근 40번까지 사용. 같은 요일 기록이 4개 이상이면 요일별로 따로 계산.", 12f, color = mut, top = 6)
+        val note = Store.getS(this, "slotNote")
+        if (note.isNotEmpty()) text("${SimpleDateFormat("M/d", Locale.KOREA).format(Date(Store.getT(this, "slotNote")))} 시간표 반영: $note", 13f, top = 4)
 
         // 자동 기록
         section("자동 기록")
@@ -238,6 +240,7 @@ class MainActivity : AppCompatActivity() {
             val cur = Store.settings(this)
             Store.saveSettings(this, cur.copy(
                 slots = sl,
+                noSlots = (cur.noSlots + (cur.slots - sl.toSet())).filter { it !in sl }.distinct(),
                 safe = (rg.findViewById<RadioButton>(rg.checkedRadioButtonId)?.tag as? Double) ?: cur.safe,
                 w1 = okT(eW1.text.toString(), cur.w1), w2 = okT(eW2.text.toString(), cur.w2),
                 weekdaysOnly = swWd.isChecked, requireVehicle = swVeh.isChecked, alarmOn = swAl.isChecked,

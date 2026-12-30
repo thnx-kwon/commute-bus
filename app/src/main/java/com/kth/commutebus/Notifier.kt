@@ -53,22 +53,28 @@ object Notifier {
         val s = Store.settings(c)
         val now = System.currentTimeMillis()
         val off = Store.getT(c, "wifiOff")
-        val (title, text) = if (off != 0L && Store.sameDay(off, now)) {
-            "정류장으로 가는 중" to "걷는 시간과 버스 출발 시각을 재고 있어요. 타면 저절로 꺼져요."
-        } else {
+        val walk = if (off != 0L && Store.sameDay(off, now)) {
+            Predictor.walking(Store.rides(c), s, now, off - Tracker.DOOR)
+        } else null
+        val (title, text) = if (walk != null) walk.title to walk.text else {
             val up = Predictor.upcoming(Store.rides(c), s, now)
             val line = { p: Predictor.Plan -> "${Predictor.hm(p.leave)}에 나가면 ${Predictor.hm(p.bus)} 버스" }
             if (up.isEmpty()) "남은 출근버스가 없어요" to "기록된 배차 기준이에요."
             else line(up[0]) to (up.drop(1).take(2).joinToString("\n", transform = line).ifEmpty { "기록된 마지막 버스예요." })
         }
         val open = PendingIntent.getActivity(c, 0, Intent(c, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(c, CH_MORNING)
+        val b = NotificationCompat.Builder(c, CH_MORNING)
             .setSmallIcon(R.drawable.ic_stat_bus).setContentTitle(title).setContentText(text.replace("\n", " · "))
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true).setShowWhen(false)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .build()
+        // 버스까지 남은 시간은 시스템이 초 단위로 세어 줌 (앱이 깨어 있지 않아도 됨)
+        walk?.bus?.let { m ->
+            b.setWhen(now + ((m - Predictor.minOf(now)) * 60_000).toLong())
+                .setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
+        }
+        return b.build()
     }
 
     @SuppressLint("MissingPermission")

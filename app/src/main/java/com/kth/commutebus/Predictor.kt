@@ -8,7 +8,7 @@ import kotlin.math.roundToInt
 /**
  * 나갈 시각 예측
  *  1) 배차(예: 07:15)마다 과거 탑승 기록의 "지연(분) = 실제 탑승 - 예정"을 모은다 (최근 40개).
- *     같은 요일 기록이 4개 이상이면 그 요일 것만 쓴다.
+ *     같은 요일 기록이 4개 이상이면 그 요일 것만 쓴다. 버스 시각이 바뀐 것 같으면 바뀐 뒤 기록만 쓴다.
  *  2) 예상 도착 = 예정 + 지연의 중앙값
  *  3) 집 출발 = 예정 + (지연 - 집 문에서 정류장까지 걸린 시간)의 하위 분위수(확실도)
  *     걸린 시간은 매일 잰 값(엘리베이터·신호 포함)을 그대로 씀. 버스가 이른 날과 길이 막힌 날을
@@ -104,11 +104,79 @@ object Predictor {
         return s.slots.sortedBy { toM(it) }.map { plan(rides, s, it, dowOf(now)) }.filter { it.leave >= nm }
     }
 
+    data class Walking(val title: String, val text: String, val bus: Double?)
+
+    /** 정류장으로 걸어가는 동안 보여 줄 안내. left = 집을 나선 시각, bus = 카운트다운할 버스 시각(분) */
+    fun walking(rides: List<Ride>, s: Settings, now: Long, left: Long): Walking {
+        val nm = minOf(now)
+        val w = walks(rides)
+        val eta = minOf(left) + if (w.isEmpty()) s.walk.toDouble() else quantile(w, 0.5)
+        val rest = s.slots.map { plan(rides, s, it, dowOf(now)) }.filter { it.bus >= nm }.sortedBy { it.bus }
+        if (rest.isEmpty()) return Walking("남은 출근버스가 없어요", "기록된 배차 기준이에요.", null)
+        val i = rest.indexOfFirst { it.bus >= eta }.let { if (it < 0) rest.size - 1 else it }
+        val lines = ArrayList<String>()
+        if (eta > nm) lines += "정류장 ${hm(eta)}쯤 도착"
+        if (i > 0) lines += "${rest.take(i).joinToString(", ") { hm(it.bus) }} 버스는 빠듯해요"
+        val next = rest.drop(i + 1).take(2)
+        lines += if (next.isEmpty()) "마지막 버스예요" else "다음 버스 ${next.joinToString(", ") { hm(it.bus) }}"
+        return Walking("${hm(rest[i].bus)} 버스 타러 가는 중", lines.joinToString(" · "), rest[i].bus)
+    }
+
+    /**
+     * 버스 시각이 바뀌었으면 바뀐 뒤 기록만 남김. (최신순 목록)
+     * 최근 3번 이상이 모두 그 전 기록의 범위(10~90%)를 1분 넘게 벗어나 한쪽으로 몰렸을 때 바뀐 것으로 봄.
+     */
+    fun sinceChange(r: List<Ride>): List<Ride> {
+        for (k in r.size - 3 downTo 3) {
+            val new = r.take(k).map { minOf(it.ts) }
+            val old = r.drop(k).map { minOf(it.ts) }
+            if (new.min() > quantile(old, 0.9) + 1 || new.max() < quantile(old, 0.1) - 1) return r.take(k)
+        }
+        return r
+    }
+
+    data class Learned(val slots: List<String>, val moved: Map<String, String>, val added: List<String>, val assign: Map<Long, String>)
+
+    /**
+     * 탑승 기록으로 시간표를 고침. 바뀐 게 없으면 null.
+     *  - 있던 버스: 최근 기록(3번 이상)의 중앙값이 2분 넘게 다르면 그 시각으로 옮김
+     *  - 새 버스: 어느 배차와도 5분 이상 떨어진 시각에 2번 이상 탔으면(3분 안에 모임) 추가
+     *  - 안 타는 버스는 지우지 않음. 직접 지운 배차(blocked)는 다시 넣지 않음
+     */
+    fun learnSlots(rides: List<Ride>, slots: List<String>, blocked: List<String>): Learned? {
+        val recent = rides.sortedByDescending { it.ts }.take(80)
+        val moved = LinkedHashMap<String, String>()
+        for (sl in slots) {
+            val r = sinceChange(recent.filter { it.slot == sl && kotlin.math.abs(minOf(it.ts) - toM(sl)) < 5 })
+            if (r.size < 3) continue
+            val med = quantile(r.map { minOf(it.ts) }, 0.5)
+            val to = hm(med)
+            if (kotlin.math.abs(med - toM(sl)) >= 2 && slots.none { it != sl && kotlin.math.abs(toM(it) - med) < 3 }) moved[sl] = to
+        }
+        val now = slots.map { moved[it] ?: it }
+        val far = recent.filter { r -> (now + slots).all { kotlin.math.abs(toM(it) - minOf(r.ts)) >= 5 } }.sortedBy { minOf(it.ts) }
+        val groups = ArrayList<ArrayList<Ride>>()
+        for (r in far) {
+            if (groups.isEmpty() || minOf(r.ts) - minOf(groups.last().last().ts) > 3) groups.add(ArrayList())
+            groups.last().add(r)
+        }
+        val added = ArrayList<String>(); val assign = HashMap<Long, String>()
+        for (g in groups) {
+            if (g.size < 2) continue
+            val med = quantile(g.map { minOf(it.ts) }, 0.5)
+            if (blocked.any { kotlin.math.abs(toM(it) - med) < 5 }) continue
+            val t = hm(med)
+            added += t; g.forEach { assign[it.ts] = t }
+        }
+        if (moved.isEmpty() && added.isEmpty()) return null
+        return Learned((now + added).distinct().sortedBy { toM(it) }, moved, added, assign)
+    }
+
     private val DAYS = arrayOf("", "일", "월", "화", "수", "목", "금", "토")
 
     fun plan(rides: List<Ride>, s: Settings, slot: String, dow: Int): Plan {
         val sm = toM(slot).toDouble()
-        val all = rides.filter { it.slot == slot }.sortedByDescending { it.ts }.take(40)
+        val all = sinceChange(rides.filter { it.slot == slot }.sortedByDescending { it.ts }.take(40))
         val same = all.filter { dowOf(it.ts) == dow }
         val use = if (same.size >= 4) same else all
         val dl = use.map { minOf(it.ts) - sm }
