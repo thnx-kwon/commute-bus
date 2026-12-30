@@ -176,10 +176,11 @@ class MainActivity : AppCompatActivity() {
         // 앱이 배우는 값
         section("앱이 알아서 맞추는 값")
         val (wk, wkN) = Predictor.walkFor(rides, s)
+        val ws = Predictor.walks(rides)
         val (ld, ldN) = Predictor.alertLead(rides)
         val stN = TrackMath.learnStop(rides, s.stopSetAt)?.n ?: 0
         text(
-            "집 문에서 정류장까지: ${Math.round(wk)}분 " + (if (wkN == 0) "(임시값 · 아직 못 쟀어요)" else "(측정 ${wkN}회)") +
+            "집 문에서 정류장까지: ${Math.round(wk)}분 " + (if (wkN == 0) "(임시값 · 아직 못 쟀어요)" else "(${Math.round(ws.min())}~${Math.round(ws.max())}분 걸림 · 측정 ${wkN}회)") +
                 "\n출발 알림: 나갈 시각 ${Math.round(ld)}분 전 " + (if (ldN < 3) "(배우는 중 $ldN/3)" else "(알림 뒤 나서기까지 ${ldN}회 기준)") +
                 "\n정류장 위치·반경: ${s.radius}m " + (if (stN < Tracker.LEARN_STOP) "(배우는 중 $stN/${Tracker.LEARN_STOP})" else "(탄 자리 ${stN}번 기준)") +
                 "\n버스 출발 시각: 정류장까지의 위치로 보정",
@@ -347,7 +348,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun walkLabel(p: Predictor.Plan) =
-        "걷는 ${Math.round(p.walk)}분 포함 " + if (p.walkN == 0) "(임시값)" else "(측정 ${p.walkN}회)"
+        "정류장까지 ${Math.round(p.walk)}분 잡음 " + if (p.walkN == 0) "(임시값)" else "(측정 ${p.walkN}회)"
 
     /** 수동 기록: 출근 시간대가 아니면 한 번 묻고, 기록 뒤에는 되돌리기 제공. */
     private fun recordNow() {

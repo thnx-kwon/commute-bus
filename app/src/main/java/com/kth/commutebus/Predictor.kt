@@ -10,9 +10,9 @@ import kotlin.math.roundToInt
  *  1) 배차(예: 07:15)마다 과거 탑승 기록의 "지연(분) = 실제 탑승 - 예정"을 모은다 (최근 40개).
  *     같은 요일 기록이 4개 이상이면 그 요일 것만 쓴다.
  *  2) 예상 도착 = 예정 + 지연의 중앙값
- *  3) 집 출발 = 예정 + 지연의 하위 분위수(확실도) - 걷는 시간
- *     걷는 시간은 집 와이파이 끊김 → 정류장 도착을 매일 재서, 측정값의 75% 분위수를 씀.
- *     하위 10%를 쓰면 "버스가 평소보다 일찍 오는 날"까지 대비 → 10번 중 9번은 탄다.
+ *  3) 집 출발 = 예정 + (지연 - 집 문에서 정류장까지 걸린 시간)의 하위 분위수(확실도)
+ *     걸린 시간은 매일 잰 값(엘리베이터·신호 포함)을 그대로 씀. 버스가 이른 날과 길이 막힌 날을
+ *     모두 짝지어 하위 10%를 쓰므로 10번 중 9번은 탄다. 3번 재기 전에는 하나의 값으로 뺌.
  *  기록이 3개 미만이면 예정 시각 - 걷는 시간 - 2분.
  */
 object Predictor {
@@ -76,12 +76,15 @@ object Predictor {
         val walk: Double = 0.0, val walkN: Int = 0,
     )
 
-    /** 걷는 시간: 최근 20번의 75% 분위수(빠듯하게면 중앙값). 1~2번뿐이면 그중 긴 쪽, 없으면 임시값. */
+    /** 최근 20번 잰 집 문 → 정류장 시간(분). 엘리베이터·횡단보도 신호에 걸린 시간이 모두 들어 있음. */
+    fun walks(rides: List<Ride>) = rides.filter { it.walk != null }.sortedByDescending { it.ts }.take(20).map { it.walk!! }
+
+    /** 집 문 → 정류장에 잡아 둘 시간: 고른 확실도만큼의 날을 덮는 값. 1~2번뿐이면 그중 긴 쪽, 없으면 임시값. */
     fun walkFor(rides: List<Ride>, s: Settings): Pair<Double, Int> {
-        val w = rides.filter { it.walk != null }.sortedByDescending { it.ts }.take(20).map { it.walk!! }
+        val w = walks(rides)
         if (w.isEmpty()) return s.walk.toDouble() to 0
         if (w.size < 3) return w.max() to w.size
-        return quantile(w, if (s.safe >= 0.5) 0.5 else 0.75) to w.size
+        return quantile(w, 1 - s.safe) to w.size
     }
 
     /**
@@ -118,7 +121,9 @@ object Predictor {
         return Plan(
             slot, all.size, basis, true,
             bus = sm + med,
-            leave = sm + quantile(dl, s.safe) - walk,
+            // 버스가 이른 정도와 가는 길이 오래 걸린 정도를 모든 날끼리 짝지어, 고른 확실도만큼 타는 시각
+            leave = sm + if (walkN < 3) quantile(dl, s.safe) - walk
+            else quantile(dl.flatMap { d -> walks(rides).map { w -> d - w } }, s.safe),
             p10 = quantile(dl, 0.1), med = med, p90 = quantile(dl, 0.9), delays = dl,
             walk = walk, walkN = walkN,
         )

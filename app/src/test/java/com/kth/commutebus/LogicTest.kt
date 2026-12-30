@@ -85,7 +85,20 @@ class LogicTest {
         assertEquals(5.0 to 0, Predictor.walkFor(listOf(ride(1)), set))
         assertEquals(8.0 to 2, Predictor.walkFor(listOf(ride(1, 6.0), ride(2, 8.0)), set))
         val (w, n) = Predictor.walkFor((1..5).map { ride(it, 5.0 + it) }, set)
-        assertEquals(5, n); assertEquals(9.0, w, 1e-9)
+        assertEquals(5, n); assertEquals(9.6, w, 1e-9)
+    }
+
+    /** 신호에 걸리는 날(걸음 6분↔9분)과 버스 흔들림(0~2분)이 섞여도 고른 확실도만큼 타는지 직접 세어 봄. */
+    @Test fun leaveTimeKeepsThePromisedOdds() {
+        val walk = listOf(6.0, 6.0, 6.5, 6.0, 9.0, 6.0, 8.5, 6.0, 9.0, 6.0, 7.5, 6.0, 6.0, 9.0, 6.5, 6.0, 8.0, 6.0, 6.0, 9.0)
+        val rides = walk.mapIndexed { i, w -> ride(i + 1, w).let { it.copy(ts = it.ts + (i * 7 % 5) * 30_000L) } }
+        for (safe in listOf(0.1, 0.25, 0.5)) {
+            val p = Predictor.plan(rides, set.copy(safe = safe), "08:14", 0)
+            var ok = 0; var all = 0
+            for (d in p.delays) for (w in walk) { all++; if (p.leave + w <= 8 * 60 + 14 + d + 1e-9) ok++ }
+            val rate = ok.toDouble() / all
+            assertTrue("safe=$safe rate=$rate", rate >= 1 - safe - 0.01 && rate < 1 - safe + 0.2)
+        }
     }
 
     @Test fun alertLeadIsLearned() {

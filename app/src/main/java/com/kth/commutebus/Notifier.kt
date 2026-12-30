@@ -134,7 +134,7 @@ object Notifier {
         post(
             c, CH_LEAVE, 2,
             "${Predictor.hm(p.leave)}에 나가세요 · $slot 버스",
-            "버스 예상 ${Predictor.hm(p.bus)}$range · 걷는 ${Math.round(p.walk)}분 포함",
+            "버스 예상 ${Predictor.hm(p.bus)}$range · 정류장까지 ${Math.round(p.walk)}분 잡음",
         )
     }
 }
