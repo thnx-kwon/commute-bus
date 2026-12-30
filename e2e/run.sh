@@ -52,3 +52,4 @@ adb shell cmd statusbar expand-notifications; sleep 2; shot notif2; adb shell cm
 sleep 15; adb shell cmd statusbar expand-notifications; sleep 2; shot notif3
 adb shell dumpsys notification --noredact | grep -A80 "pkg=$PKG" | grep -E "android.title=|android.text=|android.showChronometer|hronometerCountDown" | sort -u | head
 prefs | grep -E "svcErr|slotNote|settings"; adb logcat -d -b crash | tail -20
+# rerun
