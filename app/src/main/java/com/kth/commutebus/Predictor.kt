@@ -140,7 +140,8 @@ object Predictor {
     /**
      * 탑승 기록으로 시간표를 고침. 바뀐 게 없으면 null.
      *  - 있던 버스: 최근 기록(3번 이상)의 중앙값이 2분 넘게 다르면 그 시각으로 옮김
-     *  - 새 버스: 어느 배차와도 5분 이상 떨어진 시각에 2번 이상 탔으면(3분 안에 모임) 추가
+     *  - 새 버스: 어느 배차와도 5분 이상 떨어진 시각에 2번 이상 탔으면(3분 안에 모임) 추가.
+     *    8분 이상 떨어졌고 위치로 탑승이 확인된 기록이면 한 번만 타도 추가
      *  - 안 타는 버스는 지우지 않음. 직접 지운 배차(blocked)는 다시 넣지 않음
      */
     fun learnSlots(rides: List<Ride>, slots: List<String>, blocked: List<String>): Learned? {
@@ -162,7 +163,8 @@ object Predictor {
         }
         val added = ArrayList<String>(); val assign = HashMap<Long, String>()
         for (g in groups) {
-            if (g.size < 2) continue
+            val sure = g.any { x -> x.lat != null && (now + slots).all { kotlin.math.abs(toM(it) - minOf(x.ts)) >= 8 } }
+            if (g.size < 2 && !sure) continue
             val med = quantile(g.map { minOf(it.ts) }, 0.5)
             if (blocked.any { kotlin.math.abs(toM(it) - med) < 5 }) continue
             val t = hm(med)

@@ -145,6 +145,31 @@ class LogicTest {
         assertNull(Predictor.learnSlots(hist("07:26", "07:27"), set.slots, listOf("07:26"))) // 직접 지운 배차
     }
 
+    @Test fun farBusConfirmedByLocationIsAddedAtOnce() {
+        val h = hist("07:26", "08:14").map { it.copy(lat = lat0, lng = lng0) }
+        assertEquals(listOf("07:26"), Predictor.learnSlots(h, set.slots, emptyList())!!.added)
+        assertNull(Predictor.learnSlots(hist("07:16").map { it.copy(lat = lat0, lng = lng0) }, set.slots, emptyList())) // 6분 차이면 한 번 더 봄
+    }
+
+    /** 와이파이가 끊긴 때 = 300초 기준, from..to 초 동안 초당 2걸음 */
+    private fun walkSteps(vararg r: IntRange) = r.flatMap { x -> x.flatMap { listOf(sec(it), sec(it) + 500) } }
+    private fun left(vararg r: IntRange) = DoorMath.leftAt(DoorMath.bursts(walkSteps(*r)), sec(300))?.let { (it - t0) / 1000 }
+
+    @Test fun doorTimeFromSteps() {
+        // 집 안 걸음 → 쉼 → 문 나서 엘리베이터 앞까지 → 기다림 → 내려서 걸음
+        assertEquals(262L, left(100..130, 240..250, 262..268, 400..600))
+        assertEquals(280L, left(280..290, 305..305, 400..600)) // 엘리베이터에 타는 한두 걸음은 무시
+        assertEquals(265L, left(200..285, 400..600))           // 집 안에서부터 이어 걸으면 마지막 20초
+        assertNull(left(400..600)); assertNull(left(100..130, 400..600)); assertNull(left())
+    }
+
+    @Test fun fastPressureSensorKeepsTheWholeMorning() {
+        MorningLog.clear()
+        for (i in 0 until 30 * 60 * 13) MorningLog.addBaro(Baro(t0 + i * 77L, 1000.0))
+        assertTrue(MorningLog.baro.last().t - MorningLog.baro.first().t > 29 * 60_000L)
+        MorningLog.clear()
+    }
+
     @Test fun changedBusTimeIsFollowed() {
         val h = hist("08:18", "08:17", "08:18", "08:14", "08:14", "08:13", "08:14", "08:14")
         val l = Predictor.learnSlots(h, set.slots, emptyList())!!

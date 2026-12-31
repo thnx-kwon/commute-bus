@@ -54,7 +54,7 @@ object Notifier {
         val now = System.currentTimeMillis()
         val off = Store.getT(c, "wifiOff")
         val walk = if (off != 0L && Store.sameDay(off, now)) {
-            Predictor.walking(Store.rides(c), s, now, off - Tracker.DOOR)
+            Predictor.walking(Store.rides(c), s, now, off - DoorMath.DEFAULT)
         } else null
         val (title, text) = if (walk != null) walk.title to walk.text else {
             val up = Predictor.upcoming(Store.rides(c), s, now)
