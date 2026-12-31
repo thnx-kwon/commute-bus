@@ -71,7 +71,7 @@ class MainActivity : AppCompatActivity() {
     private var busy = false
 
     override fun onResume() {
-        super.onResume(); Store.learnSlots(this); render()
+        super.onResume(); MorningLog.fixOldWalks(this); Store.learnSlots(this); render()
         MorningService.schedule(this); MorningService.start(this)
         pendingApk?.let { if (Updater.canInstall(this)) { pendingApk = null; Updater.install(this, it) } }
         // 12시간마다 조용히 새 버전 확인

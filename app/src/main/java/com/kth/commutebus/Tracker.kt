@@ -27,11 +27,10 @@ import kotlin.math.abs
  *  - 차량 탑승 인식 IN_VEHICLE 진입(veh)
  *  출근 시간대에 exit 와 veh 가 10분 안에 함께 일어나면 탑승으로 기록.
  *  기록 시각 = 정류장 앞에 마지막으로 있던 시각(MorningService가 모은 위치), 없으면 둘 중 이른 쪽.
- *  걷는 시간 = 엘리베이터 출발(없으면 집 와이파이 끊김) - 2분 → 정류장 도착.
+ *  걷는 시간 = 문을 나선 때(와이파이가 끊기기 직전 마지막 걸음 묶음, 없으면 1분 전) → 정류장 도착.
  */
 object Tracker {
     private const val WINDOW = 10 * 60_000L
-    const val DOOR = 120_000L         // 현관문 → 엘리베이터 출발(기다림 포함) 여유. 아침 기록이 쌓이면 조정
     private const val MAX_WALK = 25 * 60_000L // 이보다 길면 바로 버스 타러 간 게 아님
 
     fun has(c: Context, p: String) =
@@ -116,7 +115,8 @@ object Tracker {
         val lift = ElevatorMath.descentStart(MorningLog.baro, off)?.takeIf { it < arrive }
         Store.putT(c, "lift", lift ?: 0L)
         MorningLog.save(c, off, lift, arrive, ts)
-        val left = minOf(lift ?: off, off) - DOOR
+        // 문을 나선 때: 걸음에서 찾고, 못 찾으면 와이파이 끊김·엘리베이터 출발 중 이른 쪽 1분 전
+        val left = DoorMath.leftAt(DoorMath.bursts(MorningLog.steps), off) ?: (minOf(lift ?: off, off) - DoorMath.DEFAULT)
         val al = Store.getT(c, "alertAt")
         return Measured(left, (arrive - left) / 60_000.0, if (al != 0L && Store.sameDay(al, ts)) al else 0L)
     }
@@ -210,7 +210,7 @@ class ActivityReceiver : BroadcastReceiver() {
 
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, i: Intent) {
-        Store.learnSlots(c)
+        MorningLog.fixOldWalks(c); Store.learnSlots(c)
         Tracker.start(c)       // 재부팅하면 지오펜스가 지워지므로 다시 등록
         Notifier.scheduleNext(c)
         MorningService.schedule(c)
